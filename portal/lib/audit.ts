@@ -17,7 +17,7 @@ export async function audit(opts: {
         action: opts.action,
         targetType: opts.targetType,
         targetId: opts.targetId,
-        payload: opts.payload === undefined ? undefined : (opts.payload as object),
+        payload: opts.payload === undefined ? null : JSON.stringify(opts.payload),
         ip: opts.ip,
       },
     });

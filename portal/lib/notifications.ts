@@ -1,18 +1,38 @@
 import webpush from 'web-push';
 import { db } from './db';
 import { sendToUser } from './ws-registry';
-import type { NotificationChannel, NotificationSeverity } from '@prisma/client';
+
+// String-typed in SQLite; kept as unions for the TS surface.
+export type NotificationSeverity = 'INFO' | 'SUCCESS' | 'WARNING' | 'ERROR' | 'CRITICAL';
+export type NotificationChannel = 'IN_APP' | 'EMAIL' | 'PUSH' | 'DESKTOP' | 'ALL';
 
 let configured = false;
+let configuredAt = 0;
 
-function ensureConfigured() {
-  if (configured) return;
-  const pub = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-  const priv = process.env.VAPID_PRIVATE_KEY;
-  const subj = process.env.VAPID_SUBJECT ?? 'mailto:admin@example.com';
+async function ensureConfigured() {
+  // Re-check every 60s so a config save from /admin/settings is picked up
+  // without a server restart.
+  if (configured && Date.now() - configuredAt < 60_000) return;
+
+  const envPub = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+  const envPriv = process.env.VAPID_PRIVATE_KEY;
+  const envSubj = process.env.VAPID_SUBJECT;
+
+  let pub = envPub, priv = envPriv, subj = envSubj;
+  if (!pub || !priv) {
+    const cfg = await db.siteConfig.findUnique({ where: { id: 'default' } }).catch(() => null);
+    if (cfg?.vapidPublicKey && cfg?.vapidPrivateKey) {
+      pub = cfg.vapidPublicKey;
+      priv = cfg.vapidPrivateKey;
+      subj = subj || cfg.vapidSubject || undefined;
+    }
+  }
   if (pub && priv) {
-    webpush.setVapidDetails(subj, pub, priv);
+    webpush.setVapidDetails(subj || 'mailto:admin@example.com', pub, priv);
     configured = true;
+    configuredAt = Date.now();
+  } else {
+    configured = false;
   }
 }
 
@@ -41,7 +61,6 @@ export async function sendNotification(input: SendNotificationInput) {
   const severity = input.severity ?? 'INFO';
   const channel = input.channel ?? 'IN_APP';
 
-  // Fan out: if a customer is targeted but no userId, deliver to every user of that customer.
   const recipients = input.userId
     ? [input.userId]
     : input.customerId
@@ -53,6 +72,9 @@ export async function sendNotification(input: SendNotificationInput) {
 
   if (recipients.length === 0) return { delivered: 0 };
 
+  // style is a String? column (JSON-encoded) under SQLite.
+  const styleJson = input.style ? JSON.stringify(input.style) : null;
+
   const rows = await db.$transaction(
     recipients.map((uid) =>
       db.notification.create({
@@ -63,14 +85,13 @@ export async function sendNotification(input: SendNotificationInput) {
           body: input.body,
           severity,
           channel,
-          style: input.style as object | undefined,
+          style: styleJson,
           linkUrl: input.linkUrl,
         },
       }),
     ),
   );
 
-  // In-app via WebSocket
   for (const row of rows) {
     sendToUser(row.userId!, {
       type: 'notification',
@@ -79,15 +100,14 @@ export async function sendNotification(input: SendNotificationInput) {
       body: row.body,
       severity: row.severity,
       channel: row.channel,
-      style: row.style,
+      style: row.style ? safeJsonParse(row.style) : null,
       linkUrl: row.linkUrl,
       createdAt: row.createdAt,
     });
   }
 
-  // Web Push
-  if (channel === 'PUSH') {
-    ensureConfigured();
+  if (channel === 'PUSH' || channel === 'ALL') {
+    await ensureConfigured();
     if (configured) {
       const subs = await db.pushSubscription.findMany({
         where: { userId: { in: recipients } },
@@ -109,7 +129,7 @@ export async function sendNotification(input: SendNotificationInput) {
               silent: input.style?.silent,
               data: { style: input.style },
             }),
-          ).catch(async (err) => {
+          ).catch(async (err: { statusCode?: number }) => {
             if (err?.statusCode === 410 || err?.statusCode === 404) {
               await db.pushSubscription.delete({ where: { id: s.id } });
             }
@@ -119,6 +139,9 @@ export async function sendNotification(input: SendNotificationInput) {
     }
   }
 
-  // Agent channel delivery handled by lib/agent-ws.ts.
   return { delivered: rows.length };
+}
+
+function safeJsonParse(s: string): unknown {
+  try { return JSON.parse(s); } catch { return null; }
 }

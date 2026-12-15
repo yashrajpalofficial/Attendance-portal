@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
-import { deleteFromBlob } from '@/lib/storage';
+import { deleteStored } from '@/lib/storage';
 import { audit } from '@/lib/audit';
 
 export async function GET(req: Request) {
@@ -72,7 +72,7 @@ export async function DELETE(req: Request) {
     }
   }
 
-  await deleteFromBlob(file.blobUrl);
+  await deleteStored(file.storagePath);
   await db.$transaction([
     db.fileItem.delete({ where: { id: file.id } }),
     db.customer.update({

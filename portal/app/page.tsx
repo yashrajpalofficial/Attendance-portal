@@ -1,8 +1,13 @@
 import Link from 'next/link';
 import { currentUser } from '@/lib/auth';
+import { db } from '@/lib/db';
 import { redirect } from 'next/navigation';
 
 export default async function HomePage() {
+  // First-run: if there is no admin yet, send the visitor straight to /setup.
+  const anyUser = await db.user.count();
+  if (anyUser === 0) redirect('/setup');
+
   const user = await currentUser();
   if (user) {
     if (user.role === 'CUSTOMER') redirect('/portal');

@@ -1,237 +1,291 @@
-# CloudWorks Support Portal — Setup
+# CloudWorks Support Portal — Setup Guide
 
-Everything you need to go from an empty Vercel/GitHub to a live portal with a customer logged in, an agent installed, and a remote session running. **~30 minutes end to end** if you follow this top to bottom.
-
----
-
-## 0. What you need before you start
-
-- The GitHub repository (**yashrajpalofficial/Attendance-portal**) — you already have it.
-- A **Vercel** account (free tier is fine to start).
-- Node 22 locally **only if** you want to run the portal on your own computer. If you're deploying to Vercel directly, you don't need Node on your machine.
-
-That's it. You don't need a domain, you don't need an SMTP/email provider, you don't need Docker.
+Yeh portal ab **portable** hai. ZIP upload karo, extract karo, chalu.
+Database SQLite hai (ek file `data/database.db`), storage local disk pe.
+Shift karna ho toh `data/` folder zip karke naye server pe copy — bas.
 
 ---
 
-## 1. Merge this branch into `main`
+## 1. VPS kaunsa lo
 
-1. On GitHub, open a PR from `claude/multi-user-customer-support-6hq0e0` → `main`.
-2. Merge it. (CI will try to type-check — it's fine if it fails the first time since there's no `package-lock.json` yet; keep going.)
+Yeh three options India ke liye best hain. Sabhi pe Ubuntu 22.04/24.04
+chalega aur Node.js chalti hai.
 
----
+| Provider | Plan | Price (approx) | Notes |
+|---|---|---|---|
+| **Hostinger KVM 1** | 1 vCPU, 4 GB RAM, 50 GB NVMe | ₹449/month | India location, 1-click Ubuntu, best value start |
+| **Hostinger KVM 2** | 2 vCPU, 8 GB RAM, 100 GB | ₹699/month | When 1-2 agents per customer × 10+ customers |
+| **DigitalOcean** | Regular 2 GB | $12/month (~₹1,000) | Bangalore data center, excellent docs |
+| **Linode** | Nanode 1 GB | $5/month | Minimal, fine for 5-10 customers |
+| **AWS Lightsail** | 2 GB | $7/month | Mumbai available |
 
-## 2. Create the Postgres database
+**Recommended for start:** Hostinger KVM 1, Ubuntu 24.04, Mumbai location.
+₹449/month. Scale up without reinstall when you need.
 
-1. Open **Vercel → Storage → Create database → Marketplace → Neon (Postgres)**. Free tier.
-2. Pick a region near you. Call it `cloudworks-prod`.
-3. Click **Connect to project** and pick the project you'll create in step 3 — or come back here after step 3.
-4. Vercel automatically writes `DATABASE_URL`, `POSTGRES_URL`, etc. into your project's env vars. We only need `DATABASE_URL`.
-
----
-
-## 3. Deploy the portal to Vercel
-
-1. Vercel → **New Project** → import `yashrajpalofficial/Attendance-portal`.
-2. **Root directory**: `portal` (very important — the portal lives in that subfolder).
-3. **Framework preset**: Next.js (auto-detected).
-4. Click **Deploy**. The first build will **fail** — that's expected; we haven't set env vars yet. Continue to step 4.
+**Domain name alag se:** `.com` / `.in` ~₹700-1000/year from Namecheap,
+Hostinger, GoDaddy, or BigRock. Not required to start — you can use the
+VPS IP directly for initial testing. Required for HTTPS (SSL certificate
+needs a domain).
 
 ---
 
-## 4. Set required environment variables
+## 2. Pehli baar VPS setup — ek baar ka kaam (~15 min)
 
-In Vercel → Project → **Settings → Environment Variables**, add these for **Production, Preview, and Development**:
-
-| Name | Value | Notes |
-|---|---|---|
-| `JWT_SECRET` | 48+ random characters | Run `openssl rand -base64 48` locally, or just mash the keyboard |
-| `NEXT_PUBLIC_PORTAL_URL` | `https://<your-vercel-url>.vercel.app` | Your actual deployed URL |
-| `DATABASE_URL` | (auto from Neon) | Already set if step 2 worked |
-| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | (see below) | For Web Push |
-| `VAPID_PRIVATE_KEY` | (see below) | Pairs with the public key |
-| `VAPID_SUBJECT` | `mailto:Earl@cloudworksetup.com` | Your contact email |
-
-**Generating VAPID keys** (one-time). In your browser's DevTools console on any page:
-```js
-await (async () => {
-  const k = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
-  const pub = await crypto.subtle.exportKey('raw', k.publicKey);
-  const priv = await crypto.subtle.exportKey('jwk', k.privateKey);
-  const b64url = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-  console.log('PUBLIC: ', b64url(pub));
-  console.log('PRIVATE:', priv.d);
-})();
-```
-Or run `npx web-push generate-vapid-keys` if you have Node locally.
-
-**Optional for now** (you can skip these and add later):
-
-| Name | When to add |
-|---|---|
-| `GITHUB_MAIL_REPO` | After step 8 (staff email alerts) |
-| `GITHUB_MAIL_TOKEN` | After step 8 |
-| `TURN_SERVER_URL` / `_USERNAME` / `_CREDENTIAL` | If customers are behind strict corporate NAT and the remote session won't connect |
-| `AGENT_RELEASES_OWNER` / `_REPO` / `_LATEST_TAG` | After step 9 (agent downloads) |
-
----
-
-## 5. Run the first migration + seed the first admin
-
-You need to run `prisma migrate deploy` and `prisma db seed` against your Neon database once. Easiest way: a one-shot locally.
+SSH se connect karo (Hostinger gives root password; use PuTTY on Windows
+or `ssh root@YOUR-IP` on macOS/Linux):
 
 ```bash
-# On your laptop (requires Node 22)
+# ---- system update ----
+apt update && apt upgrade -y
+apt install -y curl git unzip nginx ufw
+
+# ---- Node.js 22 LTS ----
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+apt install -y nodejs
+node --version   # should show v22.x
+
+# ---- pm2 (keeps app running + auto-restart) ----
+npm install -g pm2
+
+# ---- firewall ----
+ufw allow OpenSSH
+ufw allow 'Nginx Full'
+ufw --force enable
+
+# ---- make a place for the app + data ----
+mkdir -p /var/www/cloudworks
+mkdir -p /var/lib/cloudworks
+```
+
+**Done.** Yeh ek-baar ka kaam hai.
+
+---
+
+## 3. Build the ZIP
+
+If you have Node installed anywhere (your laptop, GitHub Codespaces,
+or a cloud IDE on your phone like replit.com):
+
+```bash
 git clone https://github.com/yashrajpalofficial/Attendance-portal.git
 cd Attendance-portal/portal
 npm install
-
-# Copy your DATABASE_URL from Vercel into a local .env file
-echo 'DATABASE_URL="postgresql://..."' > .env
-echo 'JWT_SECRET="anything-at-least-32-chars-long-for-this-command"' >> .env
-echo 'SEED_ADMIN_EMAIL="Earl@cloudworksetup.com"' >> .env
-echo 'SEED_ADMIN_PASSWORD="pick-a-strong-one-and-remember-it"' >> .env
-echo 'SEED_ADMIN_NAME="Earl"' >> .env
-
-# Create tables
-npx prisma migrate deploy
-# (first time only — if migrate deploy says "no migrations", run:)
-#   npx prisma migrate dev --name init
-#   git add prisma/migrations && git commit -m "init migration" && git push
-
-# Seed your admin user
-npm run db:seed
+npm run package
 ```
 
-**Don't have Node locally?** You can do this entirely on Vercel too:
-- Use Vercel's **Build Logs → Run Command** on any failed deploy to run `npx prisma migrate deploy` once.
-- Or push a one-liner `postinstall` into `portal/package.json` temporarily that calls `prisma migrate deploy`.
+This produces `portal/dist/cloudworks-portal-0.1.0.zip` — ~15 MB.
 
-Easiest though: 10 minutes with Node on your laptop, one time only.
-
----
-
-## 6. Redeploy and log in
-
-1. Back in Vercel, **Redeploy** your project (now that env vars + DB are ready).
-2. Open `https://<your-vercel-url>.vercel.app`.
-3. Click **Admin sign in**.
-4. Email = `Earl@cloudworksetup.com`, password = whatever you set in `SEED_ADMIN_PASSWORD`.
-5. You're in the admin dashboard.
-
-**Change the seed password immediately** — I haven't built a "change password" page yet; for now change `SEED_ADMIN_PASSWORD` in your local `.env` and re-run `npm run db:seed` (it updates the existing user). I'll add a proper change-password page next session if you want.
+**Alternative — skip local build entirely:** GitHub Actions can build the
+ZIP for you. Push a tag starting with `portal-v` (e.g. `portal-v0.1.0`)
+and the ZIP appears as a Release asset you can download from the GitHub
+web UI on your phone.
 
 ---
 
-## 7. Add your first customer
+## 4. Upload + run on the VPS (~5 min first time)
 
-1. In the admin sidebar: **Customers → Add customer**.
-2. Fill in their name + company. Toggle "Permanent customer" if they'll have a permanent unattended agent install.
-3. Click **Create & generate link**.
-4. You get an **invite URL** and a **one-time key** on screen, each with a copy button.
-5. Send them the URL by one channel (email, Slack, WhatsApp) and the **key by a different channel** (SMS or phone call). This way neither alone can log them in.
+```bash
+# ---- From your machine ----
+scp cloudworks-portal-0.1.0.zip root@YOUR-IP:/var/www/cloudworks/
 
-### What the customer does
+# ---- On the VPS ----
+cd /var/www/cloudworks
+unzip cloudworks-portal-0.1.0.zip -d app
+cd app
 
-1. They open the invite URL.
-2. The page already has the one-time key filled in (it's in the URL). If they only got the key separately, they paste it.
-3. They choose their name, email, and a password.
-4. They're logged in. Their customer portal has Tickets, Chat, Files, Notifications, and Download agent.
+# install dependencies (no dev deps, no scripts)
+npm install --omit=dev --ignore-scripts
+npx prisma generate
 
----
+# ---- write the env file ----
+cat > .env <<EOF
+JWT_SECRET=$(openssl rand -hex 32)
+CW_DATA_DIR=/var/lib/cloudworks
+PORT=3000
+HOSTNAME=127.0.0.1
+EOF
+chmod 600 .env
 
-## 8. (Optional) Turn on staff email alerts
+# ---- start with pm2 ----
+pm2 start server.js --name cloudworks
+pm2 save
+pm2 startup systemd -u root --hp /root
+# pm2 prints a line — run it exactly as shown, so pm2 comes back after reboot
+```
 
-If you want **yourself** to get an email every time a customer opens a ticket:
-
-1. On GitHub, create a **new private repo** — call it `cloudworks-mail` under your own account.
-2. In that repo's Settings → Collaborators, add every staff member who should receive emails (they must each have a GitHub account).
-3. Go to GitHub → Settings → Developer Settings → **Fine-grained personal access tokens** → **Generate new token**.
-   - Repository access: **Only select repositories** → `cloudworks-mail`
-   - Permissions: **Issues: Read and write**
-   - Expiration: 1 year
-4. Copy the token (starts with `github_pat_…`).
-5. In Vercel → Settings → Environment Variables:
-   - `GITHUB_MAIL_REPO` = `yashrajpalofficial/cloudworks-mail`
-   - `GITHUB_MAIL_TOKEN` = the token
-6. Redeploy.
-7. In the portal: **Settings → Mail notifications**. Enter your GitHub username (e.g. `yashrajpalofficial`) and click **Save**. Then click **Send test mail** — you should get a GitHub notification email within a minute.
-
-Customers don't receive these — they get in-app + browser push + desktop agent notifications instead.
-
----
-
-## 9. (Optional, big step) Build the desktop agent
-
-Without this, the portal works for tickets/chat/files but can't do remote desktop. The agent is a signed Windows/macOS/Linux installer that CI builds for you.
-
-### 9a. First build
-
-1. On your laptop, in the repo:
-   ```bash
-   git tag agent-v0.1.0
-   git push origin agent-v0.1.0
-   ```
-2. GitHub Actions runs the **Build Agent Installers** workflow. Wait ~10 minutes.
-3. A **Release** appears at `github.com/yashrajpalofficial/Attendance-portal/releases/tag/agent-v0.1.0` with three installers attached.
-
-### 9b. Point the portal at the release
-
-In Vercel env vars, add:
-
-- `AGENT_RELEASES_OWNER` = `yashrajpalofficial`
-- `AGENT_RELEASES_REPO` = `Attendance-portal`
-- `AGENT_RELEASES_LATEST_TAG` = `agent-v0.1.0`
-
-Redeploy.
-
-### 9c. Customer installs the agent
-
-The customer goes to **Portal → Download agent → Windows**. The portal gives them a tiny `.bat` file that:
-- downloads the installer,
-- runs it silently with the customer's enrollment token baked in,
-- enrolls the agent with the portal automatically,
-- starts it in their system tray.
-
-They never type a token. Takes about 30 seconds end to end.
-
-### 9d. About the Windows SmartScreen warning
-
-Because the installer isn't code-signed yet, Windows will show a blue SmartScreen warning the first time the customer runs it. They have to click **More info → Run anyway**. To remove the warning permanently, buy a code-signing certificate (~$200-400/year from Sectigo, DigiCert, SSL.com) and add the secrets to GitHub Actions — then the CI workflow signs installers automatically. Until then, tell customers "you may see a Windows warning — click More info → Run anyway."
+**Check it's alive:**
+```bash
+curl http://127.0.0.1:3000
+```
+Expect HTML output. If you see `ECONNREFUSED`, look at logs:
+`pm2 logs cloudworks`.
 
 ---
 
-## 10. Start a remote session
+## 5. Put it behind nginx + HTTPS (~5 min)
 
-1. Admin dashboard → **Remote sessions**.
-2. You'll see the customer's installed agent listed with status **ONLINE**.
-3. Click **Connect →**. Pick **View** or **View & control**.
-4. The customer sees a consent prompt (unless unattended mode). They click **Allow**.
-5. Their screen appears in your browser. Click/type if you picked **control**.
-6. Click **End session** when done.
+Replace `support.yourdomain.com` below with your actual domain. Point an
+A record at the VPS IP in your domain registrar first (DNS takes 5–30 min
+to propagate).
+
+```bash
+cat > /etc/nginx/sites-available/cloudworks <<'EOF'
+server {
+    listen 80;
+    server_name support.yourdomain.com;
+    client_max_body_size 5G;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # WebSocket upgrade for /api/ws and /api/agent/ws
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+}
+EOF
+
+ln -s /etc/nginx/sites-available/cloudworks /etc/nginx/sites-enabled/
+rm -f /etc/nginx/sites-enabled/default
+nginx -t && systemctl reload nginx
+```
+
+**SSL / HTTPS — Let's Encrypt (free):**
+```bash
+apt install -y certbot python3-certbot-nginx
+certbot --nginx -d support.yourdomain.com --agree-tos \
+  -m you@example.com --non-interactive --redirect
+```
+Done. HTTPS on, auto-renew installed.
 
 ---
 
-## Troubleshooting
+## 6. First visit — admin account
 
-| Problem | Fix |
+Open `https://support.yourdomain.com` in a browser. Since no user exists
+yet, you'll be redirected to `/setup`.
+
+Fill in:
+- Your name
+- Admin email (just for sign-in; **no mail is sent from it**)
+- Password (10+ characters; store in a password manager)
+- Portal URL (pre-filled, leave it)
+- Company name (optional)
+
+Submit. You're logged in as admin. The `/setup` page now refuses to run
+again — nobody else can land on it.
+
+---
+
+## 7. From now on — Admin → Settings
+
+Everything else is configured from inside the portal. No SSH needed:
+
+- **Mail notifications** (GitHub Issues as mail transport) — Admin →
+  Settings → Mail. Paste a mailer repo + fine-grained PAT. Tickets
+  automatically email the assigned staff member.
+- **Web Push** (customer browser notifications) — Admin → Settings →
+  Notifications → **Generate VAPID keys** button.
+- **Agent releases** (download EXE for customers) — Admin → Settings →
+  Agent → **GitHub repo / release tag**. Customers click Download and
+  the portal fetches the installer from your GitHub release.
+- **TURN** (remote desktop through tight NATs) — Admin → Settings →
+  Remote. Only needed if you have corporate customers behind strict
+  firewalls.
+
+---
+
+## 8. Backup — the ONE thing to copy
+
+**Everything the portal stores lives in `/var/lib/cloudworks`.** That's:
+- `database.db` — all users, tickets, chats, notifications, agents, shares
+- `uploads/<customerId>/<yyyy>/<mm>/…` — every uploaded file
+- `database.db-wal`, `database.db-shm` — SQLite write-ahead log (copy with
+  the main file, not separately)
+
+**Daily backup — one line in cron:**
+```bash
+mkdir -p /root/backups
+crontab -e
+# add this one line:
+0 3 * * * tar -czf /root/backups/cw-$(date +\%F).tar.gz /var/lib/cloudworks
+```
+Then `scp` that `.tar.gz` off the VPS to your laptop or cloud storage.
+
+---
+
+## 9. Shifting to another hosting (the point of this build)
+
+Suppose next year you want to move from Hostinger to DigitalOcean. Zero
+code changes needed:
+
+```bash
+# On OLD server
+pm2 stop cloudworks
+tar -czf cloudworks-move.tar.gz /var/lib/cloudworks
+scp cloudworks-move.tar.gz you@NEW-VPS:/root/
+
+# On NEW server — do steps 2-5 of this guide fresh, then:
+cd /
+tar -xzf /root/cloudworks-move.tar.gz
+# this puts /var/lib/cloudworks back exactly as it was
+
+pm2 restart cloudworks
+```
+
+Point the DNS A record at the new IP. Done. The portal has no idea it
+moved — same URL, same logins, every customer's file still there.
+
+---
+
+## 10. Updating the portal (new version)
+
+When you build a new ZIP (step 3):
+
+```bash
+# On the VPS
+cd /var/www/cloudworks
+mv app app-old
+unzip cloudworks-portal-0.X.X.zip -d app
+cp app-old/.env app/.env
+cd app
+npm install --omit=dev --ignore-scripts
+npx prisma generate
+npx prisma db push
+pm2 restart cloudworks
+# if all looks good: rm -rf app-old
+```
+
+The `data/` folder is untouched because `CW_DATA_DIR=/var/lib/cloudworks`
+points outside the app directory.
+
+---
+
+## 11. Troubleshooting
+
+| Problem | Check |
 |---|---|
-| Deploy fails with "Prisma Client is not generated" | Add `prisma generate && next build` as the build command. Mine already does. |
-| Login fails with "Invalid email or password" | Check SEED_ADMIN_* env and re-run `npm run db:seed`. |
-| `Session.findUnique` / tables missing | Migrations weren't applied. Run `npx prisma migrate deploy`. |
-| Customer "Allow notifications" button does nothing | Browser push needs HTTPS. Works on vercel.app URLs; won't work on `http://localhost`. |
-| Agent stuck on "Connecting…" | Check that `NEXT_PUBLIC_PORTAL_URL` matches your real deployed URL exactly (no trailing slash). |
-| Remote session shows black video | TURN server probably needed — add TURN env vars. |
-| "Not configured" on Mail Notifications | `GITHUB_MAIL_REPO` + `_TOKEN` env vars missing. See step 8. |
+| `502 Bad Gateway` from nginx | `pm2 status` — is cloudworks running? `pm2 logs cloudworks --lines 50` |
+| `/setup` won't open after install | A user already exists. Either sign in at `/login`, or wipe the DB: `pm2 stop cloudworks && rm /var/lib/cloudworks/database.db* && pm2 start cloudworks` |
+| Agent won't connect | Check the portal URL in `/admin/settings` has no trailing slash. nginx must forward WebSocket upgrades (see the config above). |
+| Uploads fail | `client_max_body_size` in nginx must match or exceed the portal's cap (5 GB default). |
+| High memory | `pm2 restart cloudworks --max-memory-restart 1024M` |
+| `disk full` on uploads | `df -h /var/lib/cloudworks` — resize volume or move old uploads off |
 
 ---
 
-## Daily use after setup
+## That's it
 
-- **Add a customer:** Customers → Add customer → send URL + key → done.
-- **Answer a ticket:** Tickets → click the ticket → reply.
-- **Start a remote session:** Remote sessions → click agent → Connect.
-- **Send a notification:** Notifications → design it in the live preview → Send.
-- **Check files:** Files → pick a customer → browse their folders.
-
-That's the whole product.
+- Local database — no Postgres/MySQL setup
+- Local storage — no S3/Blob service
+- No domain needed for email (GitHub Issues as mail)
+- Admin GUI for every post-install setting
+- One folder (`/var/lib/cloudworks`) to backup and to migrate

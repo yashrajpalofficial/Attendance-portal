@@ -1,9 +1,12 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { currentUser } from '@/lib/auth';
+import { db } from '@/lib/db';
 import { LoginForm } from './LoginForm';
 
 export default async function LoginPage() {
+  const anyUser = await db.user.count();
+  if (anyUser === 0) redirect('/setup');
   const u = await currentUser();
   if (u) redirect(u.role === 'CUSTOMER' ? '/portal' : '/admin');
 

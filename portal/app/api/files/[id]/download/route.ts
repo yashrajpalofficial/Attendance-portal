@@ -1,20 +1,23 @@
-// Authenticated file download.
+// Authenticated file download — streams from the local filesystem.
 //
-// A customer may download a file iff:
-//   - the file's customerId matches the customer's tenant, OR
-//   - a FileShare exists for (fileId, recipientId = user.id) that hasn't expired.
+// Permission model:
+//   CUSTOMER  → file.customerId must match user.customerId
+//              OR a non-expired FileShare must exist for (fileId, user.id).
+//   ADMIN / AGENT → any file.
 //
-// A staff user may download any file.
-//
-// We never return the raw Blob URL to a customer, even for files they
-// have permission to read. The route streams the content itself, so the
-// underlying Blob URL is never exposed to the client and cannot be
-// bookmarked, shared, or scraped from DevTools.
+// The storagePath is never exposed to the client. We open the stream
+// server-side and pipe the bytes through this route.
+
 import { requireUser } from '@/lib/auth';
 import { db } from '@/lib/db';
+import { openReadStream, statStored } from '@/lib/storage';
+
+export const runtime = 'nodejs';
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const user = await requireUser();
+  let user;
+  try { user = await requireUser(); }
+  catch (r) { return r instanceof Response ? r : new Response('Unauthorized', { status: 401 }); }
   const { id } = await params;
 
   const file = await db.fileItem.findUnique({
@@ -34,17 +37,16 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     if (!ownTenant && !shared) return new Response('Forbidden', { status: 403 });
   }
 
-  // Stream from Blob — proxy instead of redirecting so the client never
-  // sees the internal storage URL. Short-circuit range requests so large
-  // files remain seekable.
-  const upstream = await fetch(file.blobUrl, { cache: 'no-store' });
-  if (!upstream.ok || !upstream.body) {
-    return new Response('Upstream error', { status: 502 });
-  }
+  // Confirm the file is actually present. If the DB and FS have drifted
+  // (manual deletes on the VPS, for example), surface a clean 404.
+  try { await statStored(file.storagePath); }
+  catch { return new Response('Not found', { status: 404 }); }
+
+  const stream = openReadStream(file.storagePath);
+
   const headers = new Headers();
   headers.set('content-type', file.mimeType || 'application/octet-stream');
   headers.set('content-length', String(file.size));
-  // Encourage inline display for PDFs/images, attachment for everything else.
   const inline = /^image\//.test(file.mimeType) || file.mimeType === 'application/pdf';
   headers.set(
     'content-disposition',
@@ -52,5 +54,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   );
   headers.set('cache-control', 'private, no-store');
   headers.set('x-content-type-options', 'nosniff');
-  return new Response(upstream.body, { status: 200, headers });
+
+  // Node Readable → Web ReadableStream for Next.js Response.
+  const { Readable } = await import('node:stream');
+  // @ts-expect-error — Readable.toWeb exists at runtime
+  const webStream: ReadableStream = Readable.toWeb(stream);
+  return new Response(webStream, { status: 200, headers });
 }

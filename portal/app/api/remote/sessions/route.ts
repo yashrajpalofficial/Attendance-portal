@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { requireAdmin } from '@/lib/auth';
-import { broadcastToChannel, subscribe } from '@/lib/ws-registry';
+import { broadcastToChannel } from '@/lib/ws-registry';
 import { audit } from '@/lib/audit';
 
 const Body = z.object({

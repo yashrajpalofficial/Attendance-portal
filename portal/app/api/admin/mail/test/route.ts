@@ -10,7 +10,7 @@ const Body = z.object({
 
 export async function POST(req: Request) {
   await requireAdmin();
-  if (!mailConfigured()) {
+  if (!(await mailConfigured())) {
     return NextResponse.json({
       ok: false,
       error: 'Mail transport not configured. Set GITHUB_MAIL_REPO and GITHUB_MAIL_TOKEN in your server env.',

@@ -1,4 +1,4 @@
-import { TicketStatus } from '@prisma/client';
+export type TicketStatus = 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
 
 export const STATUS_LABEL: Record<TicketStatus, string> = {
   OPEN: 'Open',

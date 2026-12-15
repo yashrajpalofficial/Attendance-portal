@@ -1,6 +1,5 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { upload } from '@vercel/blob/client';
 import { Icons } from '@/components/icons';
 
 interface Folder { id: string; name: string; parentId: string | null }
@@ -45,14 +44,16 @@ export function FileBrowser({ customerId }: { customerId?: string }) {
     setUploading(true);
     try {
       for (const file of Array.from(list)) {
-        await upload(file.name, file, {
-          access: 'public',
-          handleUploadUrl: '/api/files/upload-url',
-        });
+        const form = new FormData();
+        form.append('file', file);
+        if (folderId) form.append('folderId', folderId);
+        if (customerId) form.append('customerId', customerId);
+        const res = await fetch('/api/files/upload', { method: 'POST', body: form });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ error: 'Upload failed' }));
+          throw new Error(err.error || 'Upload failed');
+        }
       }
-      // The commit happens server-side via Blob's onUploadCompleted hook; a brief wait is
-      // not required for Vercel's synchronous completion flow, but to be safe we reload.
-      await new Promise((r) => setTimeout(r, 300));
       load();
     } catch (e) {
       alert(e instanceof Error ? e.message : 'Upload failed');

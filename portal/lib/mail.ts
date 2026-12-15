@@ -28,6 +28,7 @@
 // returned by any route, never serialized into a page, never placed in
 // a cookie, and never logged in full.
 
+import { db } from './db';
 import { audit } from './audit';
 
 export interface MailMessage {
@@ -51,21 +52,32 @@ export interface MailResult {
   skipped?: 'not_configured' | 'no_recipients';
 }
 
-function readRepo(): { owner: string; repo: string } | null {
-  const raw = process.env.GITHUB_MAIL_REPO;
-  if (!raw) return null;
+interface Config { owner: string; repo: string; token: string }
+
+let cached: { at: number; value: Config | null } | null = null;
+
+async function readConfig(): Promise<Config | null> {
+  // Check env first, then SiteConfig DB. Cache for 30s so repeated sends
+  // during a burst don't hit the DB each time.
+  if (cached && Date.now() - cached.at < 30_000) return cached.value;
+
+  let raw = process.env.GITHUB_MAIL_REPO || '';
+  let token = process.env.GITHUB_MAIL_TOKEN || '';
+  if (!raw || !token || token.length < 10) {
+    const cfg = await db.siteConfig.findUnique({ where: { id: 'default' } }).catch(() => null);
+    if (cfg?.githubMailRepo) raw = raw || cfg.githubMailRepo;
+    if (cfg?.githubMailToken) token = token || cfg.githubMailToken;
+  }
   const m = raw.match(/^([^/]+)\/([^/]+)$/);
-  if (!m) return null;
-  return { owner: m[1], repo: m[2] };
+  const value: Config | null = (m && token && token.length > 10)
+    ? { owner: m[1], repo: m[2], token }
+    : null;
+  cached = { at: Date.now(), value };
+  return value;
 }
 
-function readToken(): string | null {
-  const t = process.env.GITHUB_MAIL_TOKEN;
-  return t && t.length > 10 ? t : null;
-}
-
-export function mailConfigured(): boolean {
-  return !!(readRepo() && readToken());
+export async function mailConfigured(): Promise<boolean> {
+  return (await readConfig()) !== null;
 }
 
 /**
@@ -73,11 +85,10 @@ export function mailConfigured(): boolean {
  * Returns a structured result — never throws, never leaks the token.
  */
 export async function sendMail(msg: MailMessage): Promise<MailResult> {
-  const repo = readRepo();
-  const token = readToken();
-  if (!repo || !token) {
-    return { ok: false, skipped: 'not_configured' };
-  }
+  const cfg = await readConfig();
+  if (!cfg) return { ok: false, skipped: 'not_configured' };
+  const repo = { owner: cfg.owner, repo: cfg.repo };
+  const token = cfg.token;
   const to = (msg.to ?? []).filter(Boolean).map((u) => u.replace(/^@/, '').trim());
   if (to.length === 0) return { ok: false, skipped: 'no_recipients' };
 

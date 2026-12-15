@@ -11,7 +11,7 @@ export default async function AdminSettings() {
     where: { role: { in: ['ADMIN', 'AGENT'] } },
     orderBy: { createdAt: 'asc' },
   });
-  const mailOn = mailConfigured();
+  const mailOn = await mailConfigured();
 
   return (
     <div className="p-6 max-w-4xl space-y-6">

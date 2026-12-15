@@ -1,0 +1,42 @@
+name: Build portable ZIP
+
+# Push a tag like `portal-v0.1.0` and this workflow uploads the
+# cloudworks-portal-*.zip to a Release so you can download it from the
+# GitHub web UI on your phone and `scp` it to a VPS.
+on:
+  push:
+    tags:
+      - 'portal-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: portal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: portal/package-lock.json
+
+      - run: npm ci
+      - run: npm run package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloudworks-portal-zip
+          path: portal/dist/cloudworks-portal-*.zip
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/portal-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: portal/dist/cloudworks-portal-*.zip
+          generate_release_notes: true

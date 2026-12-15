@@ -1,50 +1,37 @@
-// CloudWorks Support Portal — data model
-// Covers: users, customers, invites, tickets, chat, files, notifications,
-// desktop agent registration, and remote-desktop sessions.
+// CloudWorks Support Portal — SQLite schema.
+// SQLite differences vs Postgres:
+//   - no native arrays (String[] becomes String, stored as JSON)
+//   - no native JSON type (Json becomes String, stored as text)
+//   - enums become plain strings with a check elsewhere
+//   - case-insensitive LIKE is the default (no need for `mode: insensitive`)
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
+  // Default location: a `data/` folder next to the running process. On a
+  // VPS this is the thing you back up or copy to a new machine.
   url      = env("DATABASE_URL")
-}
-
-// =====================================================
-// Identity
-// =====================================================
-
-enum UserRole {
-  ADMIN       // platform operator
-  AGENT       // support staff
-  CUSTOMER    // tenant user
 }
 
 model User {
   id            String    @id @default(cuid())
   email         String    @unique
-  passwordHash  String?   // null until a password is set
+  passwordHash  String?
   displayName   String
-  role          UserRole
+  role          String    // "ADMIN" | "AGENT" | "CUSTOMER"
   avatarUrl     String?
-  customerId    String?   // set for CUSTOMER role
+  customerId    String?
   customer      Customer? @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  // GitHub login (without the @). Used ONLY by the GitHub-Issues mail
-  // transport to assign outbound mails to a GitHub user so they receive
-  // the notification email. Never sent to customers.
   githubLogin   String?
-  // Preferred mail routing when an event could reach this user.
-  //   NONE  — never email; in-app only
-  //   MENTIONS — only when @-mentioned or assigned
-  //   ALL   — every event this user has access to
-  mailPref      String    @default("MENTIONS")
+  mailPref      String    @default("MENTIONS") // "NONE" | "MENTIONS" | "ALL"
   disabled      Boolean   @default(false)
   lastSeenAt    DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  // Relations
   sessions           Session[]
   invitesCreated     InviteToken[]        @relation("InviteCreator")
   ticketsAsRequester SupportTicket[]      @relation("TicketRequester")
@@ -63,31 +50,18 @@ model User {
   @@index([role])
 }
 
-// =====================================================
-// Customers (tenants)
-// =====================================================
-
-enum CustomerStatus {
-  INVITED      // temp URL issued, not yet onboarded
-  ACTIVE       // onboarded, uses portal normally
-  PERMANENT    // long-lived, agent installed in unattended mode
-  SUSPENDED
-  ARCHIVED
-}
-
 model Customer {
-  id            String         @id @default(cuid())
+  id            String    @id @default(cuid())
   name          String
   companyName   String?
-  status        CustomerStatus @default(INVITED)
+  status        String    @default("INVITED") // INVITED|ACTIVE|PERMANENT|SUSPENDED|ARCHIVED
   notes         String?
-  tags          String[]       @default([])
-  storageBytes  BigInt         @default(0)
-  storageQuota  BigInt         @default(5368709120) // 5 GiB default
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  tags          String    @default("[]") // JSON-serialized array
+  storageBytes  BigInt    @default(0)
+  storageQuota BigInt @default(5368709120)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
-  // Relations
   users          User[]
   invites        InviteToken[]
   tickets        SupportTicket[]
@@ -101,14 +75,10 @@ model Customer {
   @@index([status])
 }
 
-// =====================================================
-// Invitations & sessions
-// =====================================================
-
 model InviteToken {
   id            String    @id @default(cuid())
-  token         String    @unique // the URL slug
-  oneTimeKey    String    // separate secret the customer must present
+  token         String    @unique
+  oneTimeKey    String
   customerId    String
   customer      Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
   createdById   String
@@ -116,7 +86,7 @@ model InviteToken {
   expiresAt     DateTime
   consumedAt    DateTime?
   consumedByIp  String?
-  permanent     Boolean   @default(false) // if true, becomes a permanent credential on consume
+  permanent     Boolean   @default(false)
   maxUses       Int       @default(1)
   uses          Int       @default(0)
   createdAt     DateTime  @default(now())
@@ -139,32 +109,13 @@ model Session {
   @@index([userId])
 }
 
-// =====================================================
-// Support tickets
-// =====================================================
-
-enum TicketPriority {
-  LOW
-  NORMAL
-  HIGH
-  URGENT
-}
-
-enum TicketStatus {
-  OPEN
-  IN_PROGRESS
-  WAITING_CUSTOMER
-  RESOLVED
-  CLOSED
-}
-
 model SupportTicket {
   id            String         @id @default(cuid())
   number        Int            @unique @default(autoincrement())
   subject       String
   description   String
-  priority      TicketPriority @default(NORMAL)
-  status        TicketStatus   @default(OPEN)
+  priority      String         @default("NORMAL") // LOW|NORMAL|HIGH|URGENT
+  status        String         @default("OPEN")   // OPEN|IN_PROGRESS|WAITING_CUSTOMER|RESOLVED|CLOSED
   customerId    String
   customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
   requesterId   String
@@ -189,32 +140,21 @@ model TicketMessage {
   authorId    String
   author      User          @relation(fields: [authorId], references: [id])
   body        String
-  internal    Boolean       @default(false) // visible only to staff
-  attachments Json?         // [{ id, name, url, size, mimeType }]
+  internal    Boolean       @default(false)
+  attachments String?       // JSON string: [{ id, name, url, size, mimeType }]
   createdAt   DateTime      @default(now())
 
   @@index([ticketId])
 }
 
-// =====================================================
-// Chat
-// =====================================================
-
-enum ChatRoomKind {
-  DM         // 1:1
-  GROUP      // multi-user group
-  CUSTOMER   // all users of a customer + staff
-  SUPPORT    // customer ↔ support staff thread
-}
-
 model ChatRoom {
-  id          String        @id @default(cuid())
-  kind        ChatRoomKind
-  name        String?
-  customerId  String?
-  customer    Customer?     @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  id            String        @id @default(cuid())
+  kind          String        // DM|GROUP|CUSTOMER|SUPPORT
+  name          String?
+  customerId    String?
+  customer      Customer?     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
   lastMessageAt DateTime?
 
   members  ChatMember[]
@@ -245,17 +185,13 @@ model ChatMessage {
   senderId    String
   sender      User     @relation("ChatSender", fields: [senderId], references: [id])
   body        String
-  attachments Json?    // [{ id, name, url, size, mimeType }]
+  attachments String?
   editedAt    DateTime?
   deletedAt   DateTime?
   createdAt   DateTime @default(now())
 
   @@index([roomId, createdAt])
 }
-
-// =====================================================
-// File storage
-// =====================================================
 
 model Folder {
   id          String    @id @default(cuid())
@@ -280,8 +216,8 @@ model FileItem {
   name        String
   mimeType    String
   size        BigInt
-  blobUrl     String    // Vercel Blob URL
-  blobPath    String    // path within the blob store
+  // Local-filesystem path relative to the data root (uploads/<customer>/<r>/<name>).
+  storagePath String
   folderId    String?
   folder      Folder?   @relation(fields: [folderId], references: [id], onDelete: SetNull)
   customerId  String
@@ -296,41 +232,18 @@ model FileItem {
   @@index([customerId, folderId])
 }
 
-enum SharePermission {
-  VIEW
-  EDIT
-}
-
 model FileShare {
   id          String          @id @default(cuid())
   fileId      String
   file        FileItem        @relation(fields: [fileId], references: [id], onDelete: Cascade)
   recipientId String
   recipient   User            @relation("ShareRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  permission  SharePermission @default(VIEW)
+  permission  String          @default("VIEW") // VIEW|EDIT
   expiresAt   DateTime?
   createdAt   DateTime        @default(now())
 
   @@unique([fileId, recipientId])
   @@index([recipientId])
-}
-
-// =====================================================
-// Notifications
-// =====================================================
-
-enum NotificationChannel {
-  IN_APP
-  PUSH          // Web Push to browser
-  AGENT_SILENT  // delivered to desktop agent, no popup
-  AGENT_TOAST   // native OS toast via the desktop agent
-}
-
-enum NotificationSeverity {
-  INFO
-  SUCCESS
-  WARNING
-  ERROR
 }
 
 model Notification {
@@ -341,10 +254,9 @@ model Notification {
   customer    Customer?             @relation(fields: [customerId], references: [id], onDelete: Cascade)
   title       String
   body        String
-  severity    NotificationSeverity  @default(INFO)
-  channel     NotificationChannel   @default(IN_APP)
-  // Custom styling applied by the desktop agent / in-app panel
-  style       Json?                 // { icon, accentColor, badgeText, actions: [{label, href|action}], durationMs }
+  severity    String                @default("INFO")  // INFO|SUCCESS|WARNING|ERROR
+  channel     String                @default("IN_APP") // IN_APP|PUSH|AGENT_SILENT|AGENT_TOAST
+  style       String?               // JSON string
   linkUrl     String?
   readAt      DateTime?
   deliveredAt DateTime?
@@ -367,30 +279,18 @@ model PushSubscription {
   @@index([userId])
 }
 
-// Reusable notification templates for the custom designer
 model NotificationTemplate {
   id          String   @id @default(cuid())
   name        String
   title       String
   body        String
-  severity    NotificationSeverity @default(INFO)
-  channel     NotificationChannel  @default(IN_APP)
-  style       Json?
+  severity    String   @default("INFO")
+  channel     String   @default("IN_APP")
+  style       String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@unique([name])
-}
-
-// =====================================================
-// Desktop agents & remote-desktop sessions
-// =====================================================
-
-enum AgentStatus {
-  OFFLINE
-  ONLINE
-  BUSY
-  UPDATING
 }
 
 model DesktopAgent {
@@ -398,14 +298,13 @@ model DesktopAgent {
   customerId     String
   customer       Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
   hostname       String
-  osName         String?     // "Windows 11 Pro", "macOS 14", …
+  osName         String?
   osVersion      String?
   arch           String?
   agentVersion   String?
-  // Secret used by this installed agent to authenticate its WebSocket connection
   agentKeyHash   String      @unique
-  unattended     Boolean     @default(false) // permanent, no prompt
-  status         AgentStatus @default(OFFLINE)
+  unattended     Boolean     @default(false)
+  status         String      @default("OFFLINE") // OFFLINE|ONLINE|BUSY|UPDATING
   lastHeartbeat  DateTime?
   publicIp       String?
   localIp        String?
@@ -417,49 +316,28 @@ model DesktopAgent {
   @@index([customerId, status])
 }
 
-enum RemoteSessionKind {
-  VIEW      // view-only
-  CONTROL   // full input control
-  FILE      // file transfer only
-}
-
-enum RemoteSessionStatus {
-  REQUESTED
-  AWAITING_CONSENT
-  ACTIVE
-  ENDED
-  REJECTED
-  FAILED
-}
-
 model RemoteSession {
   id          String              @id @default(cuid())
   agentId     String
   agent       DesktopAgent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
-  operatorId  String              // the staff user on the admin side
+  operatorId  String
   operator    User                @relation("RemoteOperator", fields: [operatorId], references: [id])
   customerId  String
   customer    Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  kind        RemoteSessionKind   @default(VIEW)
-  status      RemoteSessionStatus @default(REQUESTED)
+  kind        String              @default("VIEW")      // VIEW|CONTROL|FILE
+  status      String              @default("REQUESTED") // REQUESTED|AWAITING_CONSENT|ACTIVE|ENDED|REJECTED|FAILED
   startedAt   DateTime?
   endedAt     DateTime?
   endReason   String?
-  // Metadata captured during/after the session
   bytesSent   BigInt              @default(0)
   bytesRecv   BigInt              @default(0)
-  // Audit log, consent proofs, screenshots on request etc.
-  events      Json?
+  events      String?             // JSON string
   createdAt   DateTime            @default(now())
 
   @@index([customerId, status])
   @@index([operatorId])
   @@index([agentId])
 }
-
-// =====================================================
-// Audit log
-// =====================================================
 
 model AuditLog {
   id         String   @id @default(cuid())
@@ -468,11 +346,33 @@ model AuditLog {
   action     String
   targetType String?
   targetId   String?
-  payload    Json?
+  payload    String?  // JSON string
   ip         String?
   createdAt  DateTime @default(now())
 
   @@index([userId])
   @@index([customerId])
   @@index([action, createdAt])
+}
+
+// Site config written by the first-run /setup wizard, then editable
+// from Admin → Settings. Ensures a portable deploy — no outside
+// config files or env bootstraps needed after install.
+model SiteConfig {
+  id              String   @id @default("default")
+  companyName     String?  @default("")
+  portalUrl       String   @default("")
+  agentReleasesOwner String? @default("")
+  agentReleasesRepo  String? @default("")
+  agentReleasesTag   String? @default("")
+  vapidPublicKey  String?  @default("")
+  vapidPrivateKey String?  @default("")
+  vapidSubject    String?  @default("")
+  githubMailRepo  String?  @default("")
+  githubMailToken String?  @default("")
+  turnUrl         String?  @default("")
+  turnUsername    String?  @default("")
+  turnCredential  String?  @default("")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 }
