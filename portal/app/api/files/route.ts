@@ -10,8 +10,27 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const folderId = url.searchParams.get('folderId');
 
-  const customerId = user.role === 'CUSTOMER' ? user.customerId : url.searchParams.get('customerId');
+  // Customers can only browse their own tenant. Staff must pass an explicit
+  // customerId. Any attempt to pass another tenant's id as a customer is rejected.
+  let customerId: string | null;
+  if (user.role === 'CUSTOMER') {
+    customerId = user.customerId;
+    const asked = url.searchParams.get('customerId');
+    if (asked && asked !== user.customerId) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+  } else {
+    customerId = url.searchParams.get('customerId');
+  }
   if (!customerId) return NextResponse.json({ error: 'customerId required' }, { status: 400 });
+
+  // If a folderId is supplied, confirm it belongs to the same tenant.
+  if (folderId) {
+    const f = await db.folder.findUnique({ where: { id: folderId } });
+    if (!f || f.customerId !== customerId) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    }
+  }
 
   const [folders, files] = await Promise.all([
     db.folder.findMany({
@@ -21,10 +40,19 @@ export async function GET(req: Request) {
     db.fileItem.findMany({
       where: { customerId, folderId },
       orderBy: { createdAt: 'desc' },
-      include: { owner: { select: { id: true, displayName: true } } },
+      // Deliberately NO blobUrl / blobPath in the projection — those are
+      // internal storage keys. Downloads go through /api/files/[id]/download.
+      select: {
+        id: true, name: true, mimeType: true, size: true,
+        createdAt: true, updatedAt: true,
+        owner: { select: { id: true, displayName: true } },
+      },
     }),
   ]);
-  return NextResponse.json({ folders, files: files.map((f) => ({ ...f, size: Number(f.size) })) });
+  return NextResponse.json({
+    folders,
+    files: files.map((f) => ({ ...f, size: Number(f.size) })),
+  });
 }
 
 const DelBody = z.object({ id: z.string() });

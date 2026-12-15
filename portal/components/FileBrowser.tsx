@@ -5,7 +5,7 @@ import { Icons } from '@/components/icons';
 
 interface Folder { id: string; name: string; parentId: string | null }
 interface FileItem {
-  id: string; name: string; size: number; mimeType: string; blobUrl: string;
+  id: string; name: string; size: number; mimeType: string;
   createdAt: string; owner: { id: string; displayName: string };
 }
 
@@ -140,7 +140,7 @@ export function FileBrowser({ customerId }: { customerId?: string }) {
                 <div className="w-5 h-5 grid place-items-center text-xs font-bold text-slate-400">
                   {ext(f.name)}
                 </div>
-                <a href={f.blobUrl} target="_blank" rel="noreferrer" className="flex-1 font-medium hover:text-brand-600 truncate">
+                <a href={`/api/files/${f.id}/download`} target="_blank" rel="noreferrer" className="flex-1 font-medium hover:text-brand-600 truncate">
                   {f.name}
                 </a>
                 <div className="text-xs text-slate-500 w-24">{humanSize(f.size)}</div>

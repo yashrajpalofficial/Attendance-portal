@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { audit } from '@/lib/audit';
+import { sendMail } from '@/lib/mail';
 
 const Body = z.object({
   subject: z.string().min(1).max(200),
@@ -43,6 +44,40 @@ export async function POST(req: Request) {
     targetId: ticket.id,
     payload: { subject, priority },
   });
+
+  // Mail staff who have a GitHub login and opt in to "ALL" or any
+  // priority above NORMAL. This never emails customers.
+  try {
+    const staff = await db.user.findMany({
+      where: {
+        role: { in: ['ADMIN', 'AGENT'] },
+        disabled: false,
+        githubLogin: { not: null },
+        OR: [
+          { mailPref: 'ALL' },
+          ...(priority === 'HIGH' || priority === 'URGENT' ? [{ mailPref: 'MENTIONS' as const }] : []),
+        ],
+      },
+      select: { githubLogin: true },
+    });
+    const logins = staff.map((s) => s.githubLogin!).filter(Boolean);
+    const portalBase = process.env.NEXT_PUBLIC_PORTAL_URL ?? new URL(req.url).origin;
+    if (logins.length > 0) {
+      await sendMail({
+        to: logins,
+        subject: `[Ticket #${ticket.number}] ${subject}`,
+        labels: ['new-ticket', `priority:${priority.toLowerCase()}`],
+        correlationId: `ticket:${ticket.number}`,
+        body: [
+          `A new **${priority}** ticket was opened:`,
+          '',
+          `> ${description.split('\n').slice(0, 10).join('\n> ')}`,
+          '',
+          `[Open in portal →](${portalBase}/admin/tickets/${ticket.id})`,
+        ].join('\n'),
+      });
+    }
+  } catch {}
 
   return NextResponse.json({ id: ticket.id, number: ticket.number });
 }

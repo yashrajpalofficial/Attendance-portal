@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { audit } from '@/lib/audit';
+import { mailTicketUpdate } from '@/lib/mail';
 
 const Body = z.object({
   body: z.string().min(1).max(10_000),
@@ -56,6 +57,30 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     targetId: id,
     payload: { internal, newStatus },
   });
+
+  // Mail the assignee if staff, when a reply lands (never on internal
+  // notes to avoid noise; never emails customers).
+  try {
+    if (!internal && user.role === 'CUSTOMER' && ticket.assigneeId) {
+      const assignee = await db.user.findUnique({
+        where: { id: ticket.assigneeId },
+        include: { customer: true },
+      });
+      const customer = await db.customer.findUnique({ where: { id: ticket.customerId } });
+      if (assignee?.githubLogin && customer) {
+        const portalBase = process.env.NEXT_PUBLIC_PORTAL_URL ?? new URL(req.url).origin;
+        await mailTicketUpdate({
+          assigneeGitHubLogin: assignee.githubLogin,
+          ticketNumber: ticket.number,
+          subject: ticket.subject,
+          customerName: customer.name,
+          authorName: user.displayName,
+          body,
+          ticketUrl: `${portalBase}/admin/tickets/${id}`,
+        });
+      }
+    }
+  } catch {}
 
   return NextResponse.json({ id: message.id });
 }

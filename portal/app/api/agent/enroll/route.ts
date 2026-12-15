@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { randomId, sha256 } from '@/lib/ids';
 import { audit } from '@/lib/audit';
+import { rateLimit, rateLimitResponse, ipFromHeaders } from '@/lib/rate-limit';
 
 const Body = z.object({
   enrollmentToken: z.string().min(4),
@@ -16,9 +17,16 @@ const Body = z.object({
 });
 
 export async function POST(req: Request) {
+  const ip = ipFromHeaders(req.headers);
+  const rl = rateLimit(`enroll:${ip}`, { max: 10, windowMs: 60_000 });
+  if (!rl.ok) return rateLimitResponse(rl.retryAfterMs);
+
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid' }, { status: 400 });
   const { enrollmentToken, hostname, osName, arch, unattended } = parsed.data;
+
+  const tokenRl = rateLimit(`enroll:token:${enrollmentToken}`, { max: 5, windowMs: 10 * 60_000 });
+  if (!tokenRl.ok) return rateLimitResponse(tokenRl.retryAfterMs);
 
   const invite = await db.inviteToken.findUnique({
     where: { token: enrollmentToken },

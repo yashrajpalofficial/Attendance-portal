@@ -30,6 +30,15 @@ model User {
   avatarUrl     String?
   customerId    String?   // set for CUSTOMER role
   customer      Customer? @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  // GitHub login (without the @). Used ONLY by the GitHub-Issues mail
+  // transport to assign outbound mails to a GitHub user so they receive
+  // the notification email. Never sent to customers.
+  githubLogin   String?
+  // Preferred mail routing when an event could reach this user.
+  //   NONE  — never email; in-app only
+  //   MENTIONS — only when @-mentioned or assigned
+  //   ALL   — every event this user has access to
+  mailPref      String    @default("MENTIONS")
   disabled      Boolean   @default(false)
   lastSeenAt    DateTime?
   createdAt     DateTime  @default(now())

@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { createSession, hashPassword } from '@/lib/auth';
 import { constantTimeEquals } from '@/lib/ids';
 import { audit } from '@/lib/audit';
+import { rateLimit, rateLimitResponse, ipFromHeaders } from '@/lib/rate-limit';
 
 const Body = z.object({
   token: z.string().min(4),
@@ -14,11 +15,20 @@ const Body = z.object({
 });
 
 export async function POST(req: Request) {
+  const ip = ipFromHeaders(req.headers);
+  const rl = rateLimit(`invite:${ip}`, { max: 20, windowMs: 60_000 });
+  if (!rl.ok) return rateLimitResponse(rl.retryAfterMs);
+
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   }
   const { token, key, email, displayName, password } = parsed.data;
+
+  // Per-token guess-rate — a bad actor who has the URL but not the key
+  // only gets a few tries before being throttled.
+  const tokenRl = rateLimit(`invite:token:${token}`, { max: 5, windowMs: 10 * 60_000 });
+  if (!tokenRl.ok) return rateLimitResponse(tokenRl.retryAfterMs);
 
   const invite = await db.inviteToken.findUnique({
     where: { token },

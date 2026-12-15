@@ -105,15 +105,36 @@ export async function GET(req: Request) {
       // WebRTC signaling for remote desktop
       case 'rtc.subscribe': {
         const sessionId = String(msg.sessionId ?? '');
+        if (!sessionId) return;
+        // Only the operator who started the session (or any ADMIN) can
+        // subscribe from the browser side. The agent subscribes via its
+        // own WebSocket on /api/agent/ws with the agent key.
+        const rs = await db.remoteSession.findUnique({ where: { id: sessionId } });
+        if (!rs) return;
+        const allowed = user.role === 'ADMIN' || rs.operatorId === user.id;
+        if (!allowed) {
+          socket.send(JSON.stringify({ type: 'error', error: 'rtc: forbidden' }));
+          return;
+        }
         subscribeChan(connId, `rtc:${sessionId}`);
         break;
       }
       case 'rtc.signal': {
         const sessionId = String(msg.sessionId ?? '');
+        if (!sessionId) return;
+        const rs = await db.remoteSession.findUnique({ where: { id: sessionId } });
+        if (!rs) return;
+        const allowed = user.role === 'ADMIN' || rs.operatorId === user.id;
+        if (!allowed) return;
         broadcastToChannel(
           `rtc:${sessionId}`,
           { type: 'rtc.signal', sessionId, from: user.id, data: msg.data },
           connId,
+        );
+        // Also forward to the agent's own channel so it gets the browser's SDP/ICE.
+        broadcastToChannel(
+          `agent:${rs.agentId}`,
+          { type: 'rtc.signal', sessionId, from: user.id, data: msg.data },
         );
         break;
       }

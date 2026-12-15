@@ -16,9 +16,24 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ error: 'Invalid' }, { status: 400 });
   const { name, parentId } = parsed.data;
 
-  const customerId =
-    user.role === 'CUSTOMER' ? user.customerId : parsed.data.customerId;
+  let customerId: string | null;
+  if (user.role === 'CUSTOMER') {
+    customerId = user.customerId;
+    if (parsed.data.customerId && parsed.data.customerId !== user.customerId) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+  } else {
+    customerId = parsed.data.customerId ?? null;
+  }
   if (!customerId) return NextResponse.json({ error: 'customerId required' }, { status: 400 });
+
+  // Nested folder: the parent must exist AND belong to the same tenant.
+  if (parentId) {
+    const parent = await db.folder.findUnique({ where: { id: parentId } });
+    if (!parent || parent.customerId !== customerId) {
+      return NextResponse.json({ error: 'Parent folder not found' }, { status: 404 });
+    }
+  }
 
   try {
     const folder = await db.folder.create({

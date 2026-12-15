@@ -1,5 +1,7 @@
 import { requireAdmin } from '@/lib/auth';
 import { db } from '@/lib/db';
+import { mailConfigured } from '@/lib/mail';
+import { MailSettingsForm } from './MailSettingsForm';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,6 +11,7 @@ export default async function AdminSettings() {
     where: { role: { in: ['ADMIN', 'AGENT'] } },
     orderBy: { createdAt: 'asc' },
   });
+  const mailOn = mailConfigured();
 
   return (
     <div className="p-6 max-w-4xl space-y-6">
@@ -50,14 +53,24 @@ export default async function AdminSettings() {
         </table>
       </div>
 
+      <MailSettingsForm
+        initialGithubLogin={admin.githubLogin ?? ''}
+        initialMailPref={admin.mailPref as 'NONE' | 'MENTIONS' | 'ALL'}
+        mailConfigured={mailOn}
+      />
+
       <div className="card p-5 text-sm space-y-2">
         <div className="font-semibold">Environment</div>
         <ul className="text-slate-600 space-y-1 text-xs font-mono">
           <li>NEXT_PUBLIC_PORTAL_URL: {process.env.NEXT_PUBLIC_PORTAL_URL ?? '(unset)'}</li>
           <li>VAPID public key: {process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ? '✓ set' : '✗ unset'}</li>
           <li>TURN server: {process.env.TURN_SERVER_URL ? '✓ set' : '✗ unset (STUN only)'}</li>
-          <li>Agent releases: {process.env.AGENT_RELEASES_OWNER ? `${process.env.AGENT_RELEASES_OWNER}/${process.env.AGENT_RELEASES_REPO}@${process.env.AGENT_RELEASES_LATEST_TAG}` : '✗ unset'}</li>
+          <li>Agent releases: {process.env.AGENT_RELEASES_OWNER ? '✓ set' : '✗ unset'}</li>
+          <li>GitHub mail transport: {mailOn ? '✓ configured' : '✗ set GITHUB_MAIL_REPO + GITHUB_MAIL_TOKEN'}</li>
         </ul>
+        <div className="text-[11px] text-slate-500 pt-2">
+          Secret env values (tokens, keys, DB URLs) are never shown here — only whether they are set.
+        </div>
       </div>
     </div>
   );
