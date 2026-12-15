@@ -25,6 +25,9 @@ export default async function AdminTicketDetail({ params }: { params: Promise<{ 
   const staff = await db.user.findMany({
     where: { role: { in: ['ADMIN', 'AGENT'] } },
     orderBy: { displayName: 'asc' },
+    // Never ship passwordHash, session tokens, or other sensitive
+    // fields through the HTML payload of a server-to-client boundary.
+    select: { id: true, displayName: true, email: true, role: true, avatarUrl: true },
   });
 
   return (

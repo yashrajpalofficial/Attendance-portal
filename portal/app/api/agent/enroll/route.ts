@@ -28,24 +28,44 @@ export async function POST(req: Request) {
   const tokenRl = rateLimit(`enroll:token:${enrollmentToken}`, { max: 5, windowMs: 10 * 60_000 });
   if (!tokenRl.ok) return rateLimitResponse(tokenRl.retryAfterMs);
 
+  // Lookup + atomic consume to prevent double-enrollment on the same
+  // single-use token. Any failure returns the same 404 so a replay
+  // attacker cannot tell valid-but-consumed from invalid tokens.
   const invite = await db.inviteToken.findUnique({
     where: { token: enrollmentToken },
     include: { customer: true },
   });
-  if (!invite) return NextResponse.json({ error: 'Invalid enrollment token' }, { status: 404 });
+  const now = new Date();
+  const invalid =
+    !invite ||
+    invite.expiresAt < now ||
+    (!invite.permanent && invite.uses >= invite.maxUses);
+  if (invalid || !invite) {
+    return NextResponse.json({ error: 'Invalid enrollment token' }, { status: 404 });
+  }
 
   const agentKey = randomId(32);
-  const agent = await db.desktopAgent.create({
-    data: {
-      customerId: invite.customerId,
-      hostname,
-      osName,
-      arch,
-      agentKeyHash: sha256(agentKey),
-      unattended: unattended || invite.permanent,
-      status: 'OFFLINE',
-    },
-  });
+  const [, agent] = await db.$transaction([
+    db.inviteToken.update({
+      where: { id: invite.id },
+      data: {
+        uses: { increment: 1 },
+        consumedAt: invite.consumedAt ?? now,
+        consumedByIp: ip,
+      },
+    }),
+    db.desktopAgent.create({
+      data: {
+        customerId: invite.customerId,
+        hostname,
+        osName,
+        arch,
+        agentKeyHash: sha256(agentKey),
+        unattended: unattended || invite.permanent,
+        status: 'OFFLINE',
+      },
+    }),
+  ]);
 
   await audit({
     customerId: invite.customerId,

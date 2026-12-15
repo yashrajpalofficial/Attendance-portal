@@ -1,4 +1,12 @@
-# Security model
+# Security Model
+
+Goal: a customer or an unauthenticated visitor can never read, modify, or
+exfiltrate another tenant's data, API credentials, uploaded files, or
+agent keys through any public route (HTTP or WebSocket).
+
+This document lists the controls that make that true.
+
+---
 
 ## Roles
 
@@ -9,7 +17,7 @@ authorization data is never trusted from the cookie.
 | Role | Access |
 |---|---|
 | `ADMIN` | Everything — all tenants, all data, mail config, settings |
-| `AGENT` | Support staff — same operational surface as ADMIN, minus certain settings |
+| `AGENT` | Support staff — same operational surface as ADMIN |
 | `CUSTOMER` | Scoped to their own `customerId` tenant |
 
 Helpers in `portal/lib/auth.ts`:
@@ -20,102 +28,196 @@ Helpers in `portal/lib/auth.ts`:
 
 Every `/api/admin/*` route calls `requireAdmin()`. Every customer-facing
 route cross-checks `customerId` against the user's own tenant before
-returning data. Admin pages are mounted under `/admin/` with their
-layout calling `requireAdmin()` server-side.
+returning data.
 
-## Session
+## Authentication
 
-- JWT signed with `JWT_SECRET` (32+ chars, rotate anytime — all sessions
-  invalidate) plus an opaque token appended after a `.`.
-- The token is hashed with SHA-256 before being stored in the DB. The
-  cookie carries the token in plain; the DB only ever sees the hash.
-- Sessions have an expiry and a `revokedAt` column. Logout sets
-  `revokedAt`. A revoked session fails even with a valid JWT.
+- JWT (`jose`, HS256) signed with `JWT_SECRET` (**32+ chars** — enforced
+  at server boot, otherwise the process refuses to start) plus a 32-byte
+  opaque token appended after a `.`.
+- The token is hashed with SHA-256 before being stored. The DB holds
+  only the hash, so a DB leak cannot forge sessions.
+- Cookie flags: `HttpOnly`, `SameSite=Lax`, `Secure` in production.
+- Sessions live 30 days and can be revoked (`Session.revokedAt`); every
+  request checks revocation + expiry against the DB.
+- Password check is **constant-time against user enumeration**: when the
+  email is unknown, the login path still runs bcrypt against a dummy
+  hash so timing doesn't leak which emails exist.
+- bcrypt cost factor 12.
+- Rate limits: 10 logins per IP per minute **and** 10 per email per 10
+  minutes — stops both IP-spray and email-spray.
 
-## File storage
+## Cross-site request forgery
 
-- Vercel Blob is written under a per-customer namespace:
-  `customers/<customerId>/<random>/<safe-name>`
-- The raw Blob URL is **never** returned to the client. The files API
-  explicitly omits `blobUrl` / `blobPath` from its projection.
-- Downloads go through `/api/files/[id]/download` which:
-  - Confirms the caller's tenant matches the file's tenant, **or**
-  - Confirms a non-expired `FileShare` row for `(fileId, recipientId)`.
-  - Streams the content through the server; the client never learns the
-    underlying Blob URL.
-- Folder create/delete and file delete verify tenant ownership of every
-  referenced row (parent folder, target folder, target file).
+- Cookies are `SameSite=Lax`, so browsers never attach them to POSTs
+  from other origins.
+- The edge middleware **also refuses** any mutating request (POST, PUT,
+  PATCH, DELETE) whose `Origin` (or fallback `Referer`) doesn't match
+  the request's `Host`. A legitimate browser always sends one or the
+  other on a mutation; a cross-site attempt fails both checks and gets
+  `403 Forbidden`.
 
-## Chat + WebSocket
+## Headers
 
-- `/api/ws` requires a valid session cookie.
-- `chat.subscribe` and `chat.send` check `ChatMember` for membership.
-- `rtc.subscribe` and `rtc.signal` check that the caller is the
-  `operatorId` of the remote session (or ADMIN). Agents subscribe via
-  the separate `/api/agent/ws` with their enrollment-exchanged key.
+Set by `portal/middleware.ts`:
+
+- `Content-Security-Policy`:
+  - `default-src 'self'`
+  - `script-src 'self'` — **no inline or remote scripts**
+  - `connect-src 'self'` — WebSocket + fetch scoped to same origin
+  - `frame-ancestors 'none'`
+  - `object-src 'none'`
+  - `upgrade-insecure-requests`
+- `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`
+- `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+- `Cross-Origin-Opener-Policy: same-origin`
+- `Cross-Origin-Resource-Policy: same-origin`
+
+The middleware also **strips** any inbound header that could be mistaken
+for an internal trust signal: `x-cw-admin`, `x-cw-role`, `x-cw-user`,
+`x-cw-customer`, `x-real-user`, `x-forwarded-user`, `x-remote-user`,
+`x-admin`, `x-role`.
+
+## File storage (local filesystem)
+
+Files are stored under `CW_DATA_DIR/uploads/<customerId>/<yyyy>/<mm>/<rand><ext>`.
+
+- The relative `storagePath` is generated server-side from a safe
+  `customerId` prefix + 16 random bytes. The client's filename is only
+  kept in the `FileItem.name` column, never used on disk.
+- `/api/files/upload` enforces:
+  - Caller must be signed in.
+  - Customers can only upload into their own `customerId`.
+  - Staff must pass an explicit `customerId` that the server checks
+    exists.
+  - Content-Length pre-check at 5 GiB before the body is read into
+    memory.
+  - Rate limits: 100 uploads per user per 5 minutes, 300 per IP per 5
+    minutes.
+- `/api/files/[id]/download` enforces:
+  - Caller is signed in.
+  - Customers: the file must be in their own tenant **or** have a
+    non-expired `FileShare` row for their user id.
+  - `storagePath` is **never** returned in any API response. Bytes are
+    streamed through the authenticated route; the client only ever sees
+    the public `/api/files/<id>/download` URL.
+- Path traversal guard: `resolveStoragePath` refuses any relative path
+  that resolves outside `CW_DATA_DIR/uploads`.
+
+## Database on disk
+
+Everything is in a single SQLite file at `CW_DATA_DIR/database.db`.
+
+- `server.js` creates `CW_DATA_DIR` and `uploads/` with mode `0700` and
+  `chmod`s them on every start (defending against a prior install with
+  looser perms).
+- Once Prisma creates `database.db`, `database.db-wal`, and
+  `database.db-shm`, `server.js` `chmod`s them to `0600`. Only the user
+  running the server can open them.
+- `JWT_SECRET` is required at boot, checked with `length >= 32` — the
+  server refuses to start without it.
+
+## Secrets handling
+
+- All sensitive env vars are server-only (**no `NEXT_PUBLIC_` prefix**):
+  `JWT_SECRET`, `VAPID_PRIVATE_KEY`, `GITHUB_MAIL_TOKEN`,
+  `TURN_SERVER_CREDENTIAL`.
+- `SiteConfig` singleton in SQLite also holds VAPID keys and GitHub
+  mail token (so Admin → Settings can rotate them without SSH). It is
+  readable only via admin-authenticated routes — never projected in
+  customer-facing APIs.
+- The settings page shows **"✓ set" / "✗ unset" only** — never the
+  actual values.
+- The mail transport never echoes GitHub API error details back to the
+  caller; only a coarse status code is recorded in audit.
+- Prisma query logging is `error`-only in production, so parameters
+  (like bcrypt hashes mid-insert) never reach the logs.
+
+## WebSockets
+
+Two endpoints, both over WSS when behind nginx+Let's Encrypt:
+
+- `/api/ws` — browser clients. Authenticated by the `cw_session` cookie
+  parsed from the upgrade request; refused with `1008` close code when
+  the cookie is missing or invalid.
+- `/api/agent/ws` — native agents. Authenticated by `?id=<agentId>&k=<agentKey>`
+  compared against SHA-256 of the stored `agentKeyHash`.
+
+Per-message enforcement:
+
+- `chat.send` — caller must be in the `ChatMember` table for the room.
+- `chat.subscribe` — same membership check before joining the channel.
+- `rtc.subscribe` / `rtc.signal` — caller must be the session's
+  operator or an ADMIN.
+- Socket payload cap: `maxPayload: 1 MiB` at the `ws` level.
 
 ## Remote desktop
 
-- The browser-side viewer talks to `/api/ws` with the user cookie.
-- The Electron agent talks to `/api/agent/ws` with its per-install
-  secret (`agentKey`), which is stored only as its SHA-256 hash
-  (`agentKeyHash`) in Postgres.
-- Operators can request VIEW / CONTROL / FILE. The agent shows a
-  consent dialog unless the customer opted into unattended mode.
+- `/api/remote/sessions` requires `requireAdmin()`.
+- The agent initiates the SDP offer only after the user clicks consent
+  in the agent's UI (unless the agent is permanently unattended for
+  that customer).
+- ICE servers (STUN + optional TURN with credentials) are sent from the
+  portal to the agent at session start, so the browser never sees the
+  TURN credential.
+- Session kind is checked inside the agent: input injection only runs
+  when `kind === 'CONTROL'`. `VIEW` sessions silently drop keyboard
+  and mouse events.
 
-## Secrets
+## Rate limits
 
-Every secret value lives in **server-only** env vars. None of them are
-prefixed with `NEXT_PUBLIC_`. The admin Settings page shows only
-"✓ set" / "✗ unset" — never the values themselves.
+Token bucket in memory (`lib/rate-limit.ts`). All auth-adjacent and
+high-volume endpoints are rate-limited:
 
-- `JWT_SECRET`
-- `DATABASE_URL`
-- `VAPID_PRIVATE_KEY`
-- `BLOB_READ_WRITE_TOKEN`
-- `TURN_SERVER_CREDENTIAL`
-- `GITHUB_MAIL_TOKEN`
-
-Only `NEXT_PUBLIC_VAPID_PUBLIC_KEY` and `NEXT_PUBLIC_PORTAL_URL` are
-intentionally exposed to the browser. Both are safe to publish.
-
-## Mail transport
-
-Mail is sent via the GitHub Issues API. The access token
-(`GITHUB_MAIL_TOKEN`) is read only inside `portal/lib/mail.ts` on the
-server, is never returned by any route, never serialized to a cookie,
-and never logged in full. Audit rows record only a correlation id and
-the status code, never the token or the body.
-
-## Rate limiting
-
-In-memory token bucket at `portal/lib/rate-limit.ts`:
-
-- Per-IP + per-email on `/api/auth/login`
-- Per-IP + per-token on `/api/auth/accept-invite`
-- Per-IP + per-token on `/api/agent/enroll`
-
-For multi-instance deployments, migrate this to Vercel KV / Runtime
-Cache — same interface, same keys.
-
-## Security headers (middleware)
-
-`portal/middleware.ts` applies to every response:
-
-- `Strict-Transport-Security: max-age=63072000; includeSubDomains`
-- `Content-Security-Policy` — `default-src 'self'`, no inline scripts,
-  `frame-ancestors 'none'`, same-origin WebSocket
-- `X-Frame-Options: DENY`
-- `X-Content-Type-Options: nosniff`
-- `Referrer-Policy: strict-origin-when-cross-origin`
-- `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-
-It also strips client-provided pseudo-auth headers (`x-cw-admin`,
-`x-forwarded-user`, etc) before any downstream handler runs, so no route
-can be tricked into trusting them.
+| Endpoint | Limit |
+|---|---|
+| `/api/auth/login` | 10/min per IP, 10/10 min per email |
+| `/api/auth/accept-invite` | 10/min per IP |
+| `/api/agent/enroll` | 10/min per IP, 5/10 min per token |
+| `/api/setup` | 5/10 min per IP |
+| `/api/files/upload` | 100/5 min per user, 300/5 min per IP |
 
 ## Audit log
 
-Every state change — auth events, ticket updates, invite issuance,
-file deletions, mail sends, remote sessions — writes to `AuditLog` with
-`userId`, `customerId`, action, target, payload summary, and IP.
+`AuditLog` records every security-relevant action:
+
+- `auth.login.success`, `auth.login.failed`
+- `invite.created`, `invite.consumed`
+- `agent.enrolled`, `agent.downloaded`
+- `remote.session.requested`, `remote.session.started`,
+  `remote.session.ended`
+- `file.deleted`, `mail.sent`, `mail.send.failed`
+
+Payload is JSON-serialized into a `String?` column; no credentials are
+ever stored there.
+
+## First-run setup
+
+`/api/setup`:
+
+- The **only** gate is "no `User` row exists yet." As soon as the admin
+  account is created, both GET and POST on this endpoint refuse.
+- The user-count check and the create run in the **same transaction**,
+  so two concurrent POSTs can never both succeed.
+- Password strength (≥ 10 chars, must contain letters and digits) is
+  enforced on the server, not just the form.
+- Rate-limited (5 per IP per 10 minutes).
+- The former `/api/bootstrap` env-var-driven admin creator has been
+  removed — nothing in the deployment surface requires raw env secrets
+  after the first browser visit.
+
+## What's deliberately out of scope
+
+- Multi-region replication of the SQLite file (the design assumes a
+  single VPS; backup/restore is the whole-folder `tar` in SETUP.md).
+- Hardware-backed secrets (TPM, HSM) — all secrets live in `.env` on
+  the box and in the `SiteConfig` row.
+- Transport encryption from browser to portal: that's nginx + Let's
+  Encrypt territory, documented in SETUP.md, not the app's concern.
+
+## Reporting issues
+
+Email the maintainer with reproduction steps. Don't file public issues
+for anything that could be exploited.

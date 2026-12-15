@@ -2,55 +2,94 @@
 //
 // Jobs:
 //   1. Security headers on every response (CSP, HSTS, etc).
-//   2. Fast reject of paths that must have a session before the page
-//      renders. The actual role check still runs in each route/layout
-//      against the live DB-backed session; this is a cheap pre-filter.
-//   3. Strip any client-provided header that might be mistaken for an
-//      internal trust signal.
+//   2. Origin-based CSRF defense: refuse mutating requests whose Origin
+//      header doesn't match the Host. Browsers always send a correct
+//      Origin on a fetch, so this is a cheap, no-token CSRF block.
+//   3. Strip any client-supplied header that a route might mistake for
+//      an internal trust signal.
 //
-// What this middleware does NOT do: authorize anything on its own. All
-// authorization lives in the route handlers and layouts where we can hit
-// the DB and check the real session's status (revocation, role,
-// customerId). The edge can't do that safely.
+// What this middleware does NOT do: authorize anything. Role and tenant
+// checks run in route handlers and layouts against the live DB-backed
+// session.
 
 import { NextResponse, type NextRequest } from 'next/server';
 
-export function middleware(req: NextRequest) {
-  const res = NextResponse.next();
+// Methods that can change server state. GET/HEAD/OPTIONS are exempt.
+const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-  // Strip any client-supplied header that a route might otherwise read
-  // and mistake for an internal signal.
+// Routes that MUST allow a cross-origin call. Keep this list tiny.
+// (Nothing qualifies right now — agent uses WebSocket, which bypasses
+// middleware. Web Push subscribe is same-origin from the SW.)
+const CROSS_ORIGIN_ALLOW: string[] = [];
+
+export function middleware(req: NextRequest) {
+  // 1. Strip client-supplied trust-looking headers BEFORE routing.
+  //    Even if we never read them, a future refactor must not be able to.
   const bad = [
     'x-cw-admin', 'x-cw-role', 'x-cw-user', 'x-cw-customer',
-    'x-real-user', 'x-forwarded-user',
+    'x-real-user', 'x-forwarded-user', 'x-remote-user',
+    'x-admin', 'x-role',
   ];
   for (const h of bad) req.headers.delete(h);
 
-  // Security headers.
-  const headers = res.headers;
-  headers.set('X-Frame-Options', 'DENY');
-  headers.set('X-Content-Type-Options', 'nosniff');
-  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-  headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  headers.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
-  // CSP — allow inline styles because Tailwind-JIT sometimes needs them,
-  // but no inline scripts. Blob / WebSocket connections allowed to same origin.
-  headers.set(
-    'Content-Security-Policy',
-    [
-      "default-src 'self'",
-      "script-src 'self'",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob: https:",
-      "font-src 'self' data:",
-      "connect-src 'self' wss: ws:",
-      "media-src 'self' blob:",
-      "object-src 'none'",
-      "frame-ancestors 'none'",
-      "base-uri 'self'",
-      "form-action 'self'",
-    ].join('; '),
-  );
+  // 2. Origin check on mutating requests.
+  if (MUTATING.has(req.method)) {
+    const originHdr = req.headers.get('origin');
+    const refererHdr = req.headers.get('referer');
+    const host = req.headers.get('host');
+    const allowedPath = CROSS_ORIGIN_ALLOW.some((p) => req.nextUrl.pathname.startsWith(p));
+    if (!allowedPath && host) {
+      const sameOrigin = (val: string | null) => {
+        if (!val) return false;
+        try {
+          const u = new URL(val);
+          return u.host === host;
+        } catch { return false; }
+      };
+      // Allow when Origin matches, OR when Origin is missing but Referer
+      // matches (some bots omit Origin). Refuse if neither matches.
+      const okOrigin = originHdr ? sameOrigin(originHdr) : null;
+      const okReferer = refererHdr ? sameOrigin(refererHdr) : null;
+      // When both are present, Origin wins; when neither is present we
+      // still refuse (legitimate browsers always send at least one on
+      // mutating requests to another origin).
+      const pass = okOrigin === true || (okOrigin === null && okReferer === true);
+      if (!pass) {
+        return new NextResponse('Forbidden (cross-origin request refused)', { status: 403 });
+      }
+    }
+  }
+
+  const res = NextResponse.next();
+  const h = res.headers;
+
+  h.set('X-Frame-Options', 'DENY');
+  h.set('X-Content-Type-Options', 'nosniff');
+  h.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  h.set('Permissions-Policy',
+    'camera=(), microphone=(), geolocation=(), interest-cohort=()');
+  h.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
+  h.set('Cross-Origin-Opener-Policy', 'same-origin');
+  h.set('Cross-Origin-Resource-Policy', 'same-origin');
+
+  // CSP — same-origin everything. 'unsafe-inline' in style-src is needed
+  // for Tailwind's JIT mode which still emits a few inline rules. No
+  // inline scripts. WebSocket connections scoped to same origin only.
+  h.set('Content-Security-Policy', [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "media-src 'self' blob:",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "upgrade-insecure-requests",
+  ].join('; '));
 
   return res;
 }

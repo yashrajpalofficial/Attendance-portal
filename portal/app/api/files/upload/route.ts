@@ -17,6 +17,7 @@ import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { makeStoragePath, saveStream } from '@/lib/storage';
+import { rateLimit, rateLimitResponse, ipFromHeaders } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -27,6 +28,21 @@ export async function POST(req: Request) {
   let user;
   try { user = await requireUser(); }
   catch (r) { return r instanceof Response ? r : new Response('Unauthorized', { status: 401 }); }
+
+  // Rate-limit per-user: 100 uploads per 5 minutes.
+  const rl = rateLimit(`upload:${user.id}`, { max: 100, windowMs: 5 * 60_000 });
+  if (!rl.ok) return rateLimitResponse(rl.retryAfterMs);
+
+  // Short-circuit a large upload before we read the whole body into memory.
+  const declaredLen = Number(req.headers.get('content-length') || 0);
+  if (declaredLen && declaredLen > MAX_BYTES) {
+    return NextResponse.json({ error: 'file too large' }, { status: 413 });
+  }
+
+  // Cheap per-IP check too, so a single compromised cookie can't be spun
+  // up on 50 boxes to DoS the server.
+  const ipRl = rateLimit(`upload:ip:${ipFromHeaders(req.headers)}`, { max: 300, windowMs: 5 * 60_000 });
+  if (!ipRl.ok) return rateLimitResponse(ipRl.retryAfterMs);
 
   const form = await req.formData().catch(() => null);
   if (!form) return NextResponse.json({ error: 'multipart body required' }, { status: 400 });

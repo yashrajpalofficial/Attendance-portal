@@ -26,16 +26,22 @@ export async function POST(req: Request) {
   if (!emailRl.ok) return rateLimitResponse(emailRl.retryAfterMs);
 
   const user = await db.user.findUnique({ where: { email: email.toLowerCase() } });
-  if (!user || !user.passwordHash || user.disabled) {
-    return NextResponse.json({ error: 'Invalid email or password' }, { status: 401 });
-  }
-  const ok = await verifyPassword(password, user.passwordHash);
-  if (!ok) {
-    await audit({
-      userId: user.id,
-      action: 'auth.login.failed',
-      ip: req.headers.get('x-forwarded-for') ?? undefined,
-    });
+
+  // Constant-time path against user enumeration: even when the email is
+  // not registered, run a bcrypt verify against a fixed dummy hash so
+  // the timing doesn't leak which emails exist.
+  const DUMMY_HASH = '$2a$12$abcdefghijklmnopqrstuuT4Dx5qjQwYRvQw8lxh7C6rkzJc00000a';
+  const hashToCheck = (user && user.passwordHash && !user.disabled) ? user.passwordHash : DUMMY_HASH;
+  const ok = await verifyPassword(password, hashToCheck);
+
+  if (!user || !user.passwordHash || user.disabled || !ok) {
+    if (user) {
+      await audit({
+        userId: user.id,
+        action: 'auth.login.failed',
+        ip: req.headers.get('x-forwarded-for') ?? undefined,
+      });
+    }
     return NextResponse.json({ error: 'Invalid email or password' }, { status: 401 });
   }
 

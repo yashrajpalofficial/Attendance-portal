@@ -4,7 +4,7 @@ import { sendToUser } from './ws-registry';
 
 // String-typed in SQLite; kept as unions for the TS surface.
 export type NotificationSeverity = 'INFO' | 'SUCCESS' | 'WARNING' | 'ERROR' | 'CRITICAL';
-export type NotificationChannel = 'IN_APP' | 'EMAIL' | 'PUSH' | 'DESKTOP' | 'ALL';
+export type NotificationChannel = 'IN_APP' | 'PUSH' | 'AGENT_SILENT' | 'AGENT_TOAST';
 
 let configured = false;
 let configuredAt = 0;
@@ -106,7 +106,7 @@ export async function sendNotification(input: SendNotificationInput) {
     });
   }
 
-  if (channel === 'PUSH' || channel === 'ALL') {
+  if (channel === 'PUSH') {
     await ensureConfigured();
     if (configured) {
       const subs = await db.pushSubscription.findMany({

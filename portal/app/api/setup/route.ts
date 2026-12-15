@@ -1,16 +1,21 @@
-// First-run setup wizard API. The GET says whether setup has already been
-// completed; the POST creates the first ADMIN user and seeds a SiteConfig
-// row. Once a user exists, both endpoints refuse to do anything.
+// First-run setup wizard API.
 //
-// There is NO secret gate here — the ONLY protection is "no user exists yet."
-// The same check guards /setup page redirects, so the window where someone
-// can land here is the window between `npm start` and whoever opens the
-// browser first on the fresh VPS.
+// The ONLY gate is "no user has been created yet." As soon as the admin
+// account exists, both GET and POST refuse. There is intentionally no
+// secret here — the race window is "between npm start and whoever opens
+// the browser first on the fresh VPS." Reach the box before customers do.
+//
+// Hardening in this file:
+//   * Rate-limited per IP (only 5 attempts per 10 minutes).
+//   * Race-safe: the user-count check and the create run in the same
+//     transaction, so two concurrent POSTs can never both succeed.
+//   * Password strength is enforced client-side AND here.
 
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { hashPassword, createSession } from '@/lib/auth';
+import { rateLimit, rateLimitResponse, ipFromHeaders } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -23,16 +28,18 @@ export async function GET() {
 const Body = z.object({
   name: z.string().min(1).max(100),
   email: z.string().email().max(255),
-  password: z.string().min(10).max(200),
+  password: z.string().min(10).max(200)
+    .refine((p) => /[A-Za-z]/.test(p) && /[0-9]/.test(p),
+      'Password must mix letters and digits'),
   portalUrl: z.string().url().max(500),
   companyName: z.string().min(1).max(200).optional(),
 });
 
 export async function POST(req: Request) {
-  const n = await db.user.count();
-  if (n > 0) {
-    return NextResponse.json({ error: 'Setup already completed' }, { status: 403 });
-  }
+  const ip = ipFromHeaders(req.headers);
+  const rl = rateLimit(`setup:${ip}`, { max: 5, windowMs: 10 * 60_000 });
+  if (!rl.ok) return rateLimitResponse(rl.retryAfterMs);
+
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid input' }, { status: 400 });
@@ -40,25 +47,36 @@ export async function POST(req: Request) {
   const { name, email, password, portalUrl, companyName } = parsed.data;
 
   const emailLc = email.toLowerCase().trim();
-  const user = await db.user.create({
-    data: {
-      email: emailLc,
-      displayName: name,
-      passwordHash: await hashPassword(password),
-      role: 'ADMIN',
-      emailVerifiedAt: new Date(),
-    },
-  });
+  const passwordHash = await hashPassword(password);
 
-  await db.siteConfig.upsert({
-    where: { id: 'default' },
-    create: {
-      id: 'default',
-      portalUrl,
-      companyName: companyName || null,
-    },
-    update: { portalUrl, companyName: companyName || null },
-  });
+  let user;
+  try {
+    user = await db.$transaction(async (tx) => {
+      // Race-safe: both reads and writes inside one transaction.
+      const n = await tx.user.count();
+      if (n > 0) throw new Error('already-setup');
+      const created = await tx.user.create({
+        data: {
+          email: emailLc,
+          displayName: name,
+          passwordHash,
+          role: 'ADMIN',
+          emailVerifiedAt: new Date(),
+        },
+      });
+      await tx.siteConfig.upsert({
+        where: { id: 'default' },
+        create: { id: 'default', portalUrl, companyName: companyName || null },
+        update: { portalUrl, companyName: companyName || null },
+      });
+      return created;
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'already-setup') {
+      return NextResponse.json({ error: 'Setup already completed' }, { status: 403 });
+    }
+    return NextResponse.json({ error: 'Setup failed' }, { status: 500 });
+  }
 
   await createSession(user);
   return NextResponse.json({ ok: true, redirect: '/admin' });
