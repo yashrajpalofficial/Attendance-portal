@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+
+# Electron agent build output
+agent/dist/
+agent/out/
+
+# Environment
+.env
+.env.local
+.env.*.local
+.vercel
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Prisma
+portal/prisma/dev.db*
+portal/prisma/migrations/dev/
+
+# Testing
+coverage/

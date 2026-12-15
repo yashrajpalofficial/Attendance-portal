@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+
+jobs:
+  portal-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
+      - name: Install
+        working-directory: portal
+        run: npm ci || npm install
+      - name: Generate Prisma client
+        working-directory: portal
+        run: npx prisma generate
+      - name: Type-check
+        working-directory: portal
+        run: npx tsc --noEmit
+      - name: Build
+        working-directory: portal
+        env:
+          DATABASE_URL: postgresql://user:pass@localhost:5432/dummy
+          JWT_SECRET: this-is-just-for-build-type-checking-only-not-production
+        run: npm run build

@@ -1,0 +1,469 @@
+// CloudWorks Support Portal — data model
+// Covers: users, customers, invites, tickets, chat, files, notifications,
+// desktop agent registration, and remote-desktop sessions.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================================================
+// Identity
+// =====================================================
+
+enum UserRole {
+  ADMIN       // platform operator
+  AGENT       // support staff
+  CUSTOMER    // tenant user
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String?   // null until a password is set
+  displayName   String
+  role          UserRole
+  avatarUrl     String?
+  customerId    String?   // set for CUSTOMER role
+  customer      Customer? @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  disabled      Boolean   @default(false)
+  lastSeenAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  sessions           Session[]
+  invitesCreated     InviteToken[]        @relation("InviteCreator")
+  ticketsAsRequester SupportTicket[]      @relation("TicketRequester")
+  ticketsAsAssignee  SupportTicket[]      @relation("TicketAssignee")
+  ticketMessages     TicketMessage[]
+  chatMessagesSent   ChatMessage[]        @relation("ChatSender")
+  chatMembers        ChatMember[]
+  filesOwned         FileItem[]           @relation("FileOwner")
+  foldersOwned       Folder[]             @relation("FolderOwner")
+  shares             FileShare[]          @relation("ShareRecipient")
+  notifications      Notification[]
+  pushSubs           PushSubscription[]
+  agentsAsOperator   RemoteSession[]      @relation("RemoteOperator")
+
+  @@index([customerId])
+  @@index([role])
+}
+
+// =====================================================
+// Customers (tenants)
+// =====================================================
+
+enum CustomerStatus {
+  INVITED      // temp URL issued, not yet onboarded
+  ACTIVE       // onboarded, uses portal normally
+  PERMANENT    // long-lived, agent installed in unattended mode
+  SUSPENDED
+  ARCHIVED
+}
+
+model Customer {
+  id            String         @id @default(cuid())
+  name          String
+  companyName   String?
+  status        CustomerStatus @default(INVITED)
+  notes         String?
+  tags          String[]       @default([])
+  storageBytes  BigInt         @default(0)
+  storageQuota  BigInt         @default(5368709120) // 5 GiB default
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  // Relations
+  users          User[]
+  invites        InviteToken[]
+  tickets        SupportTicket[]
+  files          FileItem[]
+  folders        Folder[]
+  chatRooms      ChatRoom[]
+  agents         DesktopAgent[]
+  remoteSessions RemoteSession[]
+  notifications  Notification[]
+
+  @@index([status])
+}
+
+// =====================================================
+// Invitations & sessions
+// =====================================================
+
+model InviteToken {
+  id            String    @id @default(cuid())
+  token         String    @unique // the URL slug
+  oneTimeKey    String    // separate secret the customer must present
+  customerId    String
+  customer      Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  createdById   String
+  createdBy     User      @relation("InviteCreator", fields: [createdById], references: [id])
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  consumedByIp  String?
+  permanent     Boolean   @default(false) // if true, becomes a permanent credential on consume
+  maxUses       Int       @default(1)
+  uses          Int       @default(0)
+  createdAt     DateTime  @default(now())
+
+  @@index([customerId])
+  @@index([token])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash    String   @unique
+  ip           String?
+  userAgent    String?
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+  revokedAt    DateTime?
+
+  @@index([userId])
+}
+
+// =====================================================
+// Support tickets
+// =====================================================
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+model SupportTicket {
+  id            String         @id @default(cuid())
+  number        Int            @unique @default(autoincrement())
+  subject       String
+  description   String
+  priority      TicketPriority @default(NORMAL)
+  status        TicketStatus   @default(OPEN)
+  customerId    String
+  customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  requesterId   String
+  requester     User           @relation("TicketRequester", fields: [requesterId], references: [id])
+  assigneeId    String?
+  assignee      User?          @relation("TicketAssignee", fields: [assigneeId], references: [id])
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  closedAt      DateTime?
+
+  messages TicketMessage[]
+
+  @@index([customerId, status])
+  @@index([assigneeId])
+  @@index([status, updatedAt])
+}
+
+model TicketMessage {
+  id          String        @id @default(cuid())
+  ticketId    String
+  ticket      SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId    String
+  author      User          @relation(fields: [authorId], references: [id])
+  body        String
+  internal    Boolean       @default(false) // visible only to staff
+  attachments Json?         // [{ id, name, url, size, mimeType }]
+  createdAt   DateTime      @default(now())
+
+  @@index([ticketId])
+}
+
+// =====================================================
+// Chat
+// =====================================================
+
+enum ChatRoomKind {
+  DM         // 1:1
+  GROUP      // multi-user group
+  CUSTOMER   // all users of a customer + staff
+  SUPPORT    // customer ↔ support staff thread
+}
+
+model ChatRoom {
+  id          String        @id @default(cuid())
+  kind        ChatRoomKind
+  name        String?
+  customerId  String?
+  customer    Customer?     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  lastMessageAt DateTime?
+
+  members  ChatMember[]
+  messages ChatMessage[]
+
+  @@index([customerId])
+  @@index([lastMessageAt])
+}
+
+model ChatMember {
+  id          String   @id @default(cuid())
+  roomId      String
+  room        ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt    DateTime @default(now())
+  lastReadAt  DateTime?
+  muted       Boolean  @default(false)
+
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+model ChatMessage {
+  id          String   @id @default(cuid())
+  roomId      String
+  room        ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  senderId    String
+  sender      User     @relation("ChatSender", fields: [senderId], references: [id])
+  body        String
+  attachments Json?    // [{ id, name, url, size, mimeType }]
+  editedAt    DateTime?
+  deletedAt   DateTime?
+  createdAt   DateTime @default(now())
+
+  @@index([roomId, createdAt])
+}
+
+// =====================================================
+// File storage
+// =====================================================
+
+model Folder {
+  id          String    @id @default(cuid())
+  name        String
+  parentId    String?
+  parent      Folder?   @relation("FolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children    Folder[]  @relation("FolderTree")
+  customerId  String
+  customer    Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  ownerId     String
+  owner       User      @relation("FolderOwner", fields: [ownerId], references: [id])
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  files       FileItem[]
+
+  @@index([customerId, parentId])
+  @@unique([customerId, parentId, name])
+}
+
+model FileItem {
+  id          String    @id @default(cuid())
+  name        String
+  mimeType    String
+  size        BigInt
+  blobUrl     String    // Vercel Blob URL
+  blobPath    String    // path within the blob store
+  folderId    String?
+  folder      Folder?   @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  customerId  String
+  customer    Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  ownerId     String
+  owner       User      @relation("FileOwner", fields: [ownerId], references: [id])
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  shares FileShare[]
+
+  @@index([customerId, folderId])
+}
+
+enum SharePermission {
+  VIEW
+  EDIT
+}
+
+model FileShare {
+  id          String          @id @default(cuid())
+  fileId      String
+  file        FileItem        @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  recipientId String
+  recipient   User            @relation("ShareRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  permission  SharePermission @default(VIEW)
+  expiresAt   DateTime?
+  createdAt   DateTime        @default(now())
+
+  @@unique([fileId, recipientId])
+  @@index([recipientId])
+}
+
+// =====================================================
+// Notifications
+// =====================================================
+
+enum NotificationChannel {
+  IN_APP
+  PUSH          // Web Push to browser
+  AGENT_SILENT  // delivered to desktop agent, no popup
+  AGENT_TOAST   // native OS toast via the desktop agent
+}
+
+enum NotificationSeverity {
+  INFO
+  SUCCESS
+  WARNING
+  ERROR
+}
+
+model Notification {
+  id          String                @id @default(cuid())
+  userId      String?
+  user        User?                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customerId  String?
+  customer    Customer?             @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  title       String
+  body        String
+  severity    NotificationSeverity  @default(INFO)
+  channel     NotificationChannel   @default(IN_APP)
+  // Custom styling applied by the desktop agent / in-app panel
+  style       Json?                 // { icon, accentColor, badgeText, actions: [{label, href|action}], durationMs }
+  linkUrl     String?
+  readAt      DateTime?
+  deliveredAt DateTime?
+  createdAt   DateTime              @default(now())
+
+  @@index([userId, readAt])
+  @@index([customerId])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// Reusable notification templates for the custom designer
+model NotificationTemplate {
+  id          String   @id @default(cuid())
+  name        String
+  title       String
+  body        String
+  severity    NotificationSeverity @default(INFO)
+  channel     NotificationChannel  @default(IN_APP)
+  style       Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([name])
+}
+
+// =====================================================
+// Desktop agents & remote-desktop sessions
+// =====================================================
+
+enum AgentStatus {
+  OFFLINE
+  ONLINE
+  BUSY
+  UPDATING
+}
+
+model DesktopAgent {
+  id             String      @id @default(cuid())
+  customerId     String
+  customer       Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  hostname       String
+  osName         String?     // "Windows 11 Pro", "macOS 14", …
+  osVersion      String?
+  arch           String?
+  agentVersion   String?
+  // Secret used by this installed agent to authenticate its WebSocket connection
+  agentKeyHash   String      @unique
+  unattended     Boolean     @default(false) // permanent, no prompt
+  status         AgentStatus @default(OFFLINE)
+  lastHeartbeat  DateTime?
+  publicIp       String?
+  localIp        String?
+  installedAt    DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  remoteSessions RemoteSession[]
+
+  @@index([customerId, status])
+}
+
+enum RemoteSessionKind {
+  VIEW      // view-only
+  CONTROL   // full input control
+  FILE      // file transfer only
+}
+
+enum RemoteSessionStatus {
+  REQUESTED
+  AWAITING_CONSENT
+  ACTIVE
+  ENDED
+  REJECTED
+  FAILED
+}
+
+model RemoteSession {
+  id          String              @id @default(cuid())
+  agentId     String
+  agent       DesktopAgent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  operatorId  String              // the staff user on the admin side
+  operator    User                @relation("RemoteOperator", fields: [operatorId], references: [id])
+  customerId  String
+  customer    Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  kind        RemoteSessionKind   @default(VIEW)
+  status      RemoteSessionStatus @default(REQUESTED)
+  startedAt   DateTime?
+  endedAt     DateTime?
+  endReason   String?
+  // Metadata captured during/after the session
+  bytesSent   BigInt              @default(0)
+  bytesRecv   BigInt              @default(0)
+  // Audit log, consent proofs, screenshots on request etc.
+  events      Json?
+  createdAt   DateTime            @default(now())
+
+  @@index([customerId, status])
+  @@index([operatorId])
+  @@index([agentId])
+}
+
+// =====================================================
+// Audit log
+// =====================================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  customerId String?
+  action     String
+  targetType String?
+  targetId   String?
+  payload    Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@index([customerId])
+  @@index([action, createdAt])
+}

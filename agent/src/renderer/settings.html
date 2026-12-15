@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>CloudWorks Agent — Settings</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; }
+      @media (prefers-color-scheme: dark) { body { background: #0f172a; color: #e2e8f0; } }
+      h1 { margin: 0 0 4px; font-size: 20px; }
+      .sub { color: #64748b; font-size: 13px; margin-bottom: 20px; }
+      .row { display: flex; gap: 12px; margin-bottom: 12px; align-items: center; }
+      .label { font-weight: 500; font-size: 13px; width: 140px; color: #475569; }
+      .val { font-family: ui-monospace, monospace; font-size: 12px; background: #e2e8f0; padding: 4px 8px; border-radius: 4px; }
+      @media (prefers-color-scheme: dark) { .val { background: #1e293b; } }
+      #log { margin-top: 20px; height: 200px; overflow: auto; font: 11px ui-monospace, monospace;
+             background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <h1>CloudWorks Agent</h1>
+    <div class="sub">Runs in the background and lets your support team help you when needed.</div>
+
+    <div class="row"><div class="label">Status</div><div id="status">Connecting…</div></div>
+    <div class="row"><div class="label">Hostname</div><div class="val" id="hostname"></div></div>
+    <div class="row"><div class="label">Agent ID</div><div class="val" id="agentid"></div></div>
+
+    <h3 style="font-size: 14px; margin: 28px 0 8px;">Recent notifications</h3>
+    <div id="log"></div>
+
+    <script>
+      document.getElementById('hostname').textContent = location.hostname || 'this machine';
+      if (window.cw?.onSilentNotification) {
+        window.cw.onSilentNotification((n) => {
+          const log = document.getElementById('log');
+          const line = document.createElement('div');
+          line.textContent = `[${new Date().toLocaleTimeString()}] ${n.title} — ${n.body}`;
+          log.prepend(line);
+        });
+      }
+    </script>
+  </body>
+</html>
