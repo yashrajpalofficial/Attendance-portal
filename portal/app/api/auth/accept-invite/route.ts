@@ -52,7 +52,6 @@ export async function POST(req: Request) {
   }
 
   const passwordHash = await hashPassword(password);
-  const ip = req.headers.get('x-forwarded-for') ?? undefined;
 
   const user = await db.$transaction(async (tx) => {
     const u = await tx.user.create({

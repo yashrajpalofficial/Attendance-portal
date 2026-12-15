@@ -81,14 +81,13 @@ export async function POST(req: Request) {
   if (buf.byteLength > MAX_BYTES) {
     return NextResponse.json({ error: 'file too large' }, { status: 413 });
   }
-  const { size, sha256 } = await saveStream(storagePath, buf);
+  const { size } = await saveStream(storagePath, buf);
 
   const row = await db.fileItem.create({
     data: {
       name: displayName,
       mimeType: file.type || 'application/octet-stream',
       size: BigInt(size),
-      sha256,
       storagePath,
       customerId,
       folderId,

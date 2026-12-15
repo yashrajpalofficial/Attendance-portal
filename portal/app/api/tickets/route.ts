@@ -26,14 +26,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'customerId required' }, { status: 400 });
   }
 
-  const ticket = await db.supportTicket.create({
-    data: {
-      subject,
-      description,
-      priority,
-      customerId,
-      requesterId: user.id,
-    },
+  // Human-friendly ticket number. SQLite can't autoincrement a non-PK
+  // column, so we assign it ourselves inside a transaction (max+1).
+  const ticket = await db.$transaction(async (tx) => {
+    const last = await tx.supportTicket.findFirst({
+      orderBy: { number: 'desc' },
+      select: { number: true },
+    });
+    const number = (last?.number ?? 0) + 1;
+    return tx.supportTicket.create({
+      data: { subject, description, priority, customerId, requesterId: user.id, number },
+    });
   });
 
   await audit({

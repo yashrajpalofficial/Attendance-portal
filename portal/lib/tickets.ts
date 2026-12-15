@@ -1,6 +1,8 @@
 export type TicketStatus = 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
 
-export const STATUS_LABEL: Record<TicketStatus, string> = {
+// SQLite stores status/priority as plain strings, so the maps accept
+// any key and fall back to the UNKNOWN entry.
+export const STATUS_LABEL: Record<string, string> = {
   OPEN: 'Open',
   IN_PROGRESS: 'In progress',
   WAITING_CUSTOMER: 'Waiting on customer',
@@ -8,7 +10,7 @@ export const STATUS_LABEL: Record<TicketStatus, string> = {
   CLOSED: 'Closed',
 };
 
-export const STATUS_CLS: Record<TicketStatus, string> = {
+export const STATUS_CLS: Record<string, string> = {
   OPEN: 'bg-amber-100 text-amber-700',
   IN_PROGRESS: 'bg-brand-100 text-brand-700',
   WAITING_CUSTOMER: 'bg-sky-100 text-sky-700',

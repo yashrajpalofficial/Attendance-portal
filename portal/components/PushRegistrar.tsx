@@ -34,7 +34,7 @@ export function PushRegistrar() {
       if (Notification.permission !== 'granted') return;
       const sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlB64ToUint8(vapid),
+        applicationServerKey: urlB64ToUint8(vapid) as BufferSource,
       });
       await fetch('/api/push/subscribe', {
         method: 'POST',

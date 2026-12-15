@@ -111,7 +111,7 @@ model Session {
 
 model SupportTicket {
   id            String         @id @default(cuid())
-  number        Int            @unique @default(autoincrement())
+  number        Int            @unique  // assigned in code (max(number)+1 inside a transaction)
   subject       String
   description   String
   priority      String         @default("NORMAL") // LOW|NORMAL|HIGH|URGENT

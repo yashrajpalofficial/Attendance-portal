@@ -3,6 +3,8 @@ import { currentUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { redirect } from 'next/navigation';
 
+export const dynamic = 'force-dynamic';
+
 export default async function HomePage() {
   // First-run: if there is no admin yet, send the visitor straight to /setup.
   const anyUser = await db.user.count();

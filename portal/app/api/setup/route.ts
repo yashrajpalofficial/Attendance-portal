@@ -61,7 +61,6 @@ export async function POST(req: Request) {
           displayName: name,
           passwordHash,
           role: 'ADMIN',
-          emailVerifiedAt: new Date(),
         },
       });
       await tx.siteConfig.upsert({

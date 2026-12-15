@@ -25,10 +25,20 @@ export default async function CustomerNotifs() {
       </div>
       <NotificationList items={items.map((n) => ({
         id: n.id, title: n.title, body: n.body, severity: n.severity,
-        linkUrl: n.linkUrl, style: n.style as object | null,
+        linkUrl: n.linkUrl,
+        // style is a JSON string in SQLite — parse before handing to the client
+        style: safeJson(n.style),
         readAt: n.readAt?.toISOString() ?? null,
         createdAt: n.createdAt.toISOString(),
       }))} />
     </div>
   );
+}
+
+function safeJson(s: string | null): Record<string, unknown> | null {
+  if (!s) return null;
+  try {
+    const v = JSON.parse(s);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
+  } catch { return null; }
 }

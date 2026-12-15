@@ -11,8 +11,8 @@ export default async function AdminTickets({
 }) {
   const { status } = await searchParams;
   const where = status
-    ? { status: status as 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CLOSED' | 'WAITING_CUSTOMER' }
-    : { status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING_CUSTOMER'] as const } };
+    ? { status }
+    : { status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING_CUSTOMER'] } };
 
   const tickets = await db.supportTicket.findMany({
     where,

@@ -129,7 +129,7 @@ export function ChatApp({ me }: { me: { id: string; displayName: string; role: s
               )}
             >
               <div className="text-sm font-medium truncate">
-                {r.name ?? r.members.filter((m) => m.id !== me.id).map((m) => m.displayName).join(', ') || 'Note to self'}
+                {r.name || r.members.filter((m) => m.id !== me.id).map((m) => m.displayName).join(', ') || 'Note to self'}
               </div>
               {r.lastMessage && (
                 <div className="text-xs text-slate-500 truncate mt-0.5">{r.lastMessage.body}</div>

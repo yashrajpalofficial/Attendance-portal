@@ -29,7 +29,18 @@ const zipName = `cloudworks-portal-${version}.zip`;
 const zipPath = path.join(DIST, zipName);
 
 function run(cmd, args) {
-  const r = spawnSync(cmd, args, { cwd: PORTAL, stdio: 'inherit' });
+  const r = spawnSync(cmd, args, {
+    cwd: PORTAL,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      // Build-time only: Prisma just needs a valid URL to parse; the file
+      // is never touched because the runtime overrides DATABASE_URL to
+      // CW_DATA_DIR/database.db in server.js.
+      DATABASE_URL: process.env.DATABASE_URL || 'file:/tmp/cw-build-ignore.db',
+      JWT_SECRET: process.env.JWT_SECRET || 'build-placeholder-ignore-this-not-a-real-secret-x',
+    },
+  });
   if (r.status !== 0) {
     process.exit(r.status ?? 1);
   }

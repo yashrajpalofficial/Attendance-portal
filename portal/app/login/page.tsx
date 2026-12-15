@@ -4,6 +4,8 @@ import { currentUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { LoginForm } from './LoginForm';
 
+export const dynamic = 'force-dynamic';
+
 export default async function LoginPage() {
   const anyUser = await db.user.count();
   if (anyUser === 0) redirect('/setup');
