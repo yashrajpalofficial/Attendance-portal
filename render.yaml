@@ -1,0 +1,38 @@
+# Render.com Blueprint — one-tap deploy of the CloudWorks Portal for demo
+# testing. Free tier, spins down after 15 min idle, cold start ~30 s.
+# Data (SQLite + uploads) is ephemeral on the free plan — perfect for a
+# demo, but don't put real customer data in it without upgrading to a
+# paid plan with a Persistent Disk attached.
+#
+# Deploy with:
+#   https://render.com/deploy?repo=https://github.com/yashrajpalofficial/Attendance-portal/tree/claude/multi-user-customer-support-6hq0e0
+
+services:
+  - type: web
+    name: cloudworks-portal-demo
+    runtime: node
+    plan: free
+    region: oregon
+    rootDir: portal
+    buildCommand: |
+      npm install --omit=dev --ignore-scripts && \
+      npx prisma generate && \
+      DATABASE_URL="file:/tmp/build-ignore.db" \
+        JWT_SECRET="placeholder-only-used-during-the-build-step-replaced-at-start" \
+        npx next build
+    startCommand: |
+      mkdir -p ./data && \
+      npx prisma db push --skip-generate --accept-data-loss && \
+      node server.js
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true          # Render generates a 32-char random string
+      - key: DATABASE_URL
+        value: file:./data/database.db
+      - key: CW_DATA_DIR
+        value: ./data
+      - key: HOSTNAME
+        value: 0.0.0.0
