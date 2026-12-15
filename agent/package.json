@@ -5,7 +5,7 @@
   "main": "dist/main.js",
   "scripts": {
     "clean": "rimraf dist",
-    "build": "npm run clean && tsc -p tsconfig.json && cp -r src/renderer dist/renderer",
+    "build": "npm run clean && tsc -p tsconfig.json && node ./scripts/copy-renderer.js",
     "start": "electron dist/main.js",
     "dev": "npm run build && electron dist/main.js",
     "pack": "npm run build && electron-builder --publish never",
@@ -15,10 +15,8 @@
     "dist:linux": "npm run build && electron-builder --linux"
   },
   "dependencies": {
-    "@roamhq/wrtc": "^0.8.0",
     "electron-store": "^8.2.0",
     "electron-updater": "^6.3.9",
-    "node-global-key-listener": "^0.3.0",
     "robotjs": "^0.6.0",
     "ws": "^8.18.0"
   },

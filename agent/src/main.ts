@@ -1,8 +1,7 @@
-import { app, Tray, Menu, BrowserWindow, Notification, ipcMain, nativeImage, desktopCapturer, screen } from 'electron';
+import { app, Tray, Menu, BrowserWindow, Notification, ipcMain, nativeImage } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import path from 'node:path';
-import os from 'node:os';
-import { getConfig, setConfig } from './config';
+import { getConfig } from './config';
 import { ensureEnrolled } from './enroll';
 import { SessionClient } from './session';
 
@@ -33,6 +32,7 @@ app.whenReady().then(async () => {
       portalUrl: getConfig().portalUrl,
       agentId: creds.agentId,
       agentKey: creds.agentKey,
+      version: app.getVersion(),
       onConsentRequest: showConsent,
       onNotification: showNotification,
       onStatus: updateTrayMenu,
@@ -49,7 +49,6 @@ app.whenReady().then(async () => {
       autoUpdater.autoDownload = true;
       autoUpdater.autoInstallOnAppQuit = true;
       autoUpdater.on('update-downloaded', () => {
-        // Apply silently at next idle moment. Don't prompt the user.
         setTimeout(() => autoUpdater.quitAndInstall(true, false), 30_000);
       });
       autoUpdater.checkForUpdates().catch(() => {});
@@ -61,7 +60,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', (ev: Event) => {
-  // Never fully quit when windows close — agent stays in the tray.
+  // Never fully quit when visible windows close — agent stays in the tray.
   ev.preventDefault();
 });
 
@@ -69,7 +68,6 @@ function trayIcon() {
   const p = path.join(__dirname, 'renderer', 'tray-icon.png');
   const img = nativeImage.createFromPath(p);
   if (!img.isEmpty()) return img;
-  // Fallback: a tiny generated icon so dev builds don't crash.
   return nativeImage.createFromDataURL(
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII=',
   );
@@ -146,7 +144,6 @@ function showNotification(n: {
   title: string; body: string; silent?: boolean; icon?: string;
 }) {
   if (n.silent) {
-    // Deliver silently — no popup, just log/dispatch to settings window if open.
     settingsWin?.webContents.send('silent-notification', n);
     return;
   }

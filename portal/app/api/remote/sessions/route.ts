@@ -32,6 +32,18 @@ export async function POST(req: Request) {
   });
 
   // Tell the agent to start the session (it will show a consent prompt unless unattended).
+  // Pass down the ICE server list from the portal's env so the agent doesn't need
+  // to know TURN credentials.
+  const iceServers: RTCIceServer[] = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  ];
+  if (process.env.TURN_SERVER_URL) {
+    iceServers.push({
+      urls: process.env.TURN_SERVER_URL,
+      username: process.env.TURN_SERVER_USERNAME,
+      credential: process.env.TURN_SERVER_CREDENTIAL,
+    });
+  }
   broadcastToChannel(`agent:${agent.id}`, {
     type: 'rtc.request',
     sessionId: session.id,
@@ -39,6 +51,7 @@ export async function POST(req: Request) {
     operatorName: admin.displayName,
     kind: parsed.data.kind,
     unattended: agent.unattended,
+    iceServers,
   });
 
   await audit({
