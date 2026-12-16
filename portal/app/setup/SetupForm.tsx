@@ -1,9 +1,7 @@
 'use client';
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 
 export function SetupForm() {
-  const router = useRouter();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -18,23 +16,35 @@ export function SetupForm() {
     e.preventDefault();
     setErr(null);
     if (password.length < 10) {
-      setErr('Password must be at least 10 characters.');
+      setErr('Password must be at least 10 characters (mix letters and digits).');
+      return;
+    }
+    if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      setErr('Password must contain at least one letter AND one digit.');
       return;
     }
     setSubmitting(true);
-    const res = await fetch('/api/setup', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, email, password, portalUrl, companyName }),
-    });
-    const data = await res.json().catch(() => ({ error: 'Setup failed' }));
-    setSubmitting(false);
-    if (!res.ok) {
-      setErr(data.error || 'Setup failed');
+    let res: Response;
+    try {
+      res = await fetch('/api/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, email, password, portalUrl, companyName }),
+        credentials: 'same-origin',
+      });
+    } catch (netErr) {
+      setSubmitting(false);
+      setErr(`Network error: ${(netErr as Error).message || netErr}`);
       return;
     }
-    router.push(data.redirect || '/admin');
-    router.refresh();
+    const data = await res.json().catch(() => ({ error: `Setup failed (HTTP ${res.status})` }));
+    setSubmitting(false);
+    if (!res.ok) {
+      setErr(data.error || `Setup failed (HTTP ${res.status})`);
+      return;
+    }
+    // Full page load so the newly-set cookie is read fresh server-side.
+    window.location.href = data.redirect || '/admin';
   }
 
   return (

@@ -22,6 +22,11 @@ export default async function SetupPage() {
           </p>
         </div>
         <SetupForm />
+        <p className="mt-6 text-xs text-slate-400 border-t pt-4">
+          Trouble? Visit <a href="/api/health" className="underline">/api/health</a> to
+          see current state. On a free-tier cloud host the storage may reset
+          on restart — if the form reopens later, the host wiped the data.
+        </p>
       </div>
     </main>
   );

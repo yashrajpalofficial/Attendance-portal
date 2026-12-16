@@ -74,9 +74,23 @@ export async function POST(req: Request) {
     if (err instanceof Error && err.message === 'already-setup') {
       return NextResponse.json({ error: 'Setup already completed' }, { status: 403 });
     }
-    return NextResponse.json({ error: 'Setup failed' }, { status: 500 });
+    console.error('[setup] transaction failed:', err);
+    const msg = err instanceof Error ? err.message : 'unknown error';
+    return NextResponse.json(
+      { error: `Setup failed: ${msg}` },
+      { status: 500 },
+    );
   }
 
-  await createSession(user);
+  try {
+    await createSession(user);
+  } catch (err) {
+    console.error('[setup] createSession failed:', err);
+    const msg = err instanceof Error ? err.message : 'unknown error';
+    return NextResponse.json(
+      { error: `Admin created but sign-in failed: ${msg}. Visit /login to sign in.` },
+      { status: 500 },
+    );
+  }
   return NextResponse.json({ ok: true, redirect: '/admin' });
 }
