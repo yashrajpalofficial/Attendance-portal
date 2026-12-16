@@ -55,6 +55,29 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
 const dev = process.env.NODE_ENV !== 'production';
 const port = Number(process.env.PORT) || 3000;
 const hostname = process.env.HOSTNAME || '0.0.0.0';
+
+// ---- ensure DB schema is in sync on every boot ----
+// A fresh container (Render free tier, Fly.io redeploy, Docker spin-up)
+// gets an empty data dir. Run prisma db push synchronously before Next
+// starts, so the first request never hits a table-less SQLite file.
+// Using spawnSync keeps the whole boot sequential.
+try {
+  const { spawnSync } = require('node:child_process');
+  console.log('[cloudworks] syncing database schema…');
+  const r = spawnSync('npx', ['prisma', 'db', 'push', '--skip-generate', '--accept-data-loss'], {
+    cwd: __dirname,
+    env: process.env,
+    stdio: 'inherit',
+  });
+  if (r.status !== 0) {
+    console.error('[cloudworks] prisma db push failed, exiting.');
+    process.exit(1);
+  }
+} catch (e) {
+  console.error('[cloudworks] prisma db push threw:', e);
+  process.exit(1);
+}
+
 const app = next({ dev });
 const handle = app.getRequestHandler();
 
