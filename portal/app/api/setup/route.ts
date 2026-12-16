@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { hashPassword, createSession } from '@/lib/auth';
 import { rateLimit, rateLimitResponse, ipFromHeaders } from '@/lib/rate-limit';
+import { logError } from '@/lib/error-log';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,9 +41,14 @@ export async function POST(req: Request) {
   const rl = rateLimit(`setup:${ip}`, { max: 5, windowMs: 10 * 60_000 });
   if (!rl.ok) return rateLimitResponse(rl.retryAfterMs);
 
-  const parsed = Body.safeParse(await req.json().catch(() => null));
+  const raw = await req.json().catch(() => null);
+  const parsed = Body.safeParse(raw);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid input' }, { status: 400 });
+    const issues = parsed.error.issues
+      .map((i) => `${i.path.join('.') || '(body)'}: ${i.message}`)
+      .join('; ');
+    logError('setup:validate', new Error(issues));
+    return NextResponse.json({ error: `Invalid input — ${issues}` }, { status: 400 });
   }
   const { name, email, password, portalUrl, companyName } = parsed.data;
 
@@ -74,7 +80,7 @@ export async function POST(req: Request) {
     if (err instanceof Error && err.message === 'already-setup') {
       return NextResponse.json({ error: 'Setup already completed' }, { status: 403 });
     }
-    console.error('[setup] transaction failed:', err);
+    logError('setup:transaction', err);
     const msg = err instanceof Error ? err.message : 'unknown error';
     return NextResponse.json(
       { error: `Setup failed: ${msg}` },
@@ -85,12 +91,13 @@ export async function POST(req: Request) {
   try {
     await createSession(user);
   } catch (err) {
-    console.error('[setup] createSession failed:', err);
+    logError('setup:createSession', err);
     const msg = err instanceof Error ? err.message : 'unknown error';
     return NextResponse.json(
       { error: `Admin created but sign-in failed: ${msg}. Visit /login to sign in.` },
       { status: 500 },
     );
   }
+  logError('setup:success', new Error(`admin ${emailLc} created`));
   return NextResponse.json({ ok: true, redirect: '/admin' });
 }

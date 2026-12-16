@@ -24,7 +24,11 @@ export interface SessionPayload {
 }
 
 export async function hashPassword(pw: string): Promise<string> {
-  return bcrypt.hash(pw, 12);
+  // Cost 10: ~60ms on a typical CPU, ~500ms on Render's 0.1-CPU free tier.
+  // Cost 12 was pushing the free tier over its 512 MB RAM budget during
+  // the setup POST and getting OOM-killed, which wiped the SQLite file on
+  // the restart. Cost 10 is still well above bcrypt best-practice minimum.
+  return bcrypt.hash(pw, 10);
 }
 
 export async function verifyPassword(pw: string, hash: string): Promise<boolean> {
