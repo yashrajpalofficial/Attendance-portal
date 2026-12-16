@@ -15,11 +15,12 @@ services:
     region: oregon
     rootDir: portal
     # Install ALL deps (including tailwindcss/postcss etc.) for the Next
-    # build. Runtime only reads compiled .next output + prod deps, but
-    # having extra devDeps in node_modules at runtime doesn't hurt on a
-    # 512 MB demo box.
+    # build. --include=dev is REQUIRED on Render because the service's
+    # NODE_ENV=production makes `npm install` skip devDependencies by
+    # default — which breaks the Next build (needs tailwindcss, postcss,
+    # autoprefixer, typescript, @types/*).
     buildCommand: |
-      npm install --ignore-scripts && \
+      npm install --include=dev --ignore-scripts && \
       npx prisma generate && \
       DATABASE_URL="file:/tmp/build-ignore.db" \
         JWT_SECRET="placeholder-only-used-during-the-build-step-replaced-at-start" \
