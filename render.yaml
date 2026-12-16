@@ -25,19 +25,25 @@ services:
       DATABASE_URL="file:/tmp/build-ignore.db" \
         JWT_SECRET="placeholder-only-used-during-the-build-step-replaced-at-start" \
         npx next build
+    # Absolute DATABASE_URL + CW_DATA_DIR so `prisma db push` writes to
+    # the same file the running server reads from. A relative path is
+    # resolved differently by Prisma CLI (schema location) and Prisma
+    # Client at runtime (cwd), so writes went one place and reads came
+    # from an empty file elsewhere.
     startCommand: |
-      mkdir -p ./data && \
-      npx prisma db push --skip-generate --accept-data-loss && \
+      mkdir -p /opt/render/project/src/portal/data && \
+      DATABASE_URL="file:/opt/render/project/src/portal/data/database.db" \
+        npx prisma db push --skip-generate --accept-data-loss && \
       node server.js
-    healthCheckPath: /
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: JWT_SECRET
         generateValue: true          # Render generates a 32-char random string
       - key: DATABASE_URL
-        value: file:./data/database.db
+        value: file:/opt/render/project/src/portal/data/database.db
       - key: CW_DATA_DIR
-        value: ./data
+        value: /opt/render/project/src/portal/data
       - key: HOSTNAME
         value: 0.0.0.0

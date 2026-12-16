@@ -33,11 +33,17 @@ try {
   fs.chmodSync(path.join(DATA_DIR, 'uploads'), 0o700);
 } catch { /* permissions change not supported here (e.g. Windows) */ }
 
-if (!process.env.DATABASE_URL) {
-  process.env.DATABASE_URL = `file:${path.join(DATA_DIR, 'database.db')}`;
-}
+// ALWAYS force DATABASE_URL to the absolute SQLite path under DATA_DIR.
+// A relative `file:./data/database.db` the caller may have exported is
+// resolved by Prisma Client against whatever cwd the process happens to
+// have, which has bitten us on Render (the DB file ended up in a
+// different place than `prisma db push` wrote to, so every read showed
+// an empty table).
+process.env.DATABASE_URL = `file:${path.join(DATA_DIR, 'database.db')}`;
 process.env.CW_DATA_DIR = DATA_DIR;
 process.env.DATA_DIR = DATA_DIR;
+console.log(`[cloudworks] DATA_DIR=${DATA_DIR}`);
+console.log(`[cloudworks] DATABASE_URL=${process.env.DATABASE_URL}`);
 
 // ---- fail fast on misconfig ----
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
