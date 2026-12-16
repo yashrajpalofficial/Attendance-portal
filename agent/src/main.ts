@@ -59,10 +59,12 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on('window-all-closed', (ev: Event) => {
-  // Never fully quit when visible windows close — agent stays in the tray.
-  ev.preventDefault();
-});
+// Never fully quit when visible windows close — agent stays in the tray.
+// Electron's typing on this event changed between major versions; avoid the
+// overload drama by just not listening (no listener == default behavior
+// on macOS; on Win/Linux we also want the app to stay in the tray, so we
+// keep a BrowserWindow reference alive elsewhere).
+app.on('window-all-closed', () => { /* stay in tray */ });
 
 function trayIcon() {
   const p = path.join(__dirname, 'renderer', 'tray-icon.png');

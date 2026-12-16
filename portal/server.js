@@ -20,7 +20,11 @@ const next = require('next');
 const { WebSocketServer } = require('ws');
 
 // ---- data directory with restrictive permissions ----
-const DATA_DIR = process.env.CW_DATA_DIR || path.join(__dirname, 'data');
+// ALWAYS resolve to an absolute path. Prisma reads DATABASE_URL at
+// process start and does not re-resolve relative file: paths against
+// the cwd, so a relative CW_DATA_DIR from systemd/pm2 would make the
+// DB unreadable from the running server.
+const DATA_DIR = path.resolve(process.env.CW_DATA_DIR || path.join(__dirname, 'data'));
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true, mode: 0o700 });
 try {
