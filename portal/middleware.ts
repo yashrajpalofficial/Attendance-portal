@@ -33,29 +33,44 @@ export function middleware(req: NextRequest) {
   for (const h of bad) req.headers.delete(h);
 
   // 2. Origin check on mutating requests.
+  // Accept any of: direct Host, X-Forwarded-Host (what Render/Fly/CF
+  // put the public host into after proxying), or the URL Next.js
+  // reconstructed. A browser's Origin matching any of these means the
+  // request was made from our own origin and is safe.
   if (MUTATING.has(req.method)) {
     const originHdr = req.headers.get('origin');
     const refererHdr = req.headers.get('referer');
-    const host = req.headers.get('host');
+    const directHost = req.headers.get('host');
+    const fwdHost = req.headers.get('x-forwarded-host');
+    const nextHost = req.nextUrl.host;
+    const allowedHosts = new Set<string>();
+    if (directHost) allowedHosts.add(directHost.toLowerCase());
+    if (fwdHost) {
+      for (const h of fwdHost.split(',')) {
+        const t = h.trim().toLowerCase();
+        if (t) allowedHosts.add(t);
+      }
+    }
+    if (nextHost) allowedHosts.add(nextHost.toLowerCase());
+
     const allowedPath = CROSS_ORIGIN_ALLOW.some((p) => req.nextUrl.pathname.startsWith(p));
-    if (!allowedPath && host) {
+    if (!allowedPath && allowedHosts.size > 0) {
       const sameOrigin = (val: string | null) => {
         if (!val) return false;
         try {
           const u = new URL(val);
-          return u.host === host;
+          return allowedHosts.has(u.host.toLowerCase());
         } catch { return false; }
       };
-      // Allow when Origin matches, OR when Origin is missing but Referer
-      // matches (some bots omit Origin). Refuse if neither matches.
       const okOrigin = originHdr ? sameOrigin(originHdr) : null;
       const okReferer = refererHdr ? sameOrigin(refererHdr) : null;
-      // When both are present, Origin wins; when neither is present we
-      // still refuse (legitimate browsers always send at least one on
-      // mutating requests to another origin).
       const pass = okOrigin === true || (okOrigin === null && okReferer === true);
       if (!pass) {
-        return new NextResponse('Forbidden (cross-origin request refused)', { status: 403 });
+        const detail = `origin=${originHdr || ''} referer=${refererHdr || ''} allowed=${[...allowedHosts].join(',')}`;
+        return new NextResponse(
+          JSON.stringify({ error: 'cross-origin request refused', detail }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        );
       }
     }
   }
